@@ -117,6 +117,11 @@ inline std::optional<ClaimLayout> ClaimList(float width, float height)
 // A toggle or automatic update can change the list before shortcut dispatch.
 struct DrawerInput {
   std::optional<int> blocked_frame;
+  void BeforeChange(bool open, bool clicked, auto frame)
+  {
+    if (open || clicked)
+      blocked_frame = frame();
+  }
   bool               Owns(bool open, auto frame)
   {
     if (open)

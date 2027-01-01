@@ -595,7 +595,14 @@ namespace
   }
   void Resolve(auto original, Manager* shop)
   {
-    Operation("pending_resolution", shop, ObservedSection(), [&] { original(shop); });
+    const auto section = ObservedSection();
+    Operation("pending_resolution", shop, section, [&] { original(shop); });
+    // Wake the normal checked read on the next frame. The callback alone
+    // cannot establish that the game has finished loading or saving.
+    if (section != SectionID::AppInit && section == ribbon.section && shop == Manager::Existing()) {
+      ribbon.retry.Resolved();
+      ribbon.reload.Resolved();
+    }
   }
   void SaveNative(auto original, Manager* shop, bool force)
   {
@@ -970,6 +977,7 @@ namespace
       work.failed = true;
     if (!partition.value)
       return;
+    cooldowns::OnOffer(state.scope, key, item);
     auto eligible = item->TryCall<"get_IsEligibleForBulkSelection", bool>();
     if (!eligible)
       work.failed = true;
@@ -1653,6 +1661,8 @@ namespace
 
   void Forget()
   {
+    receipts::Active().clear();
+    cooldowns::Queue().clear();
     ribbon  = {};
   }
 
@@ -2337,7 +2347,10 @@ namespace
           report.overview = true;
           report.selected = current->live.size();
         }
-        if (!why.empty())
+        if (!unavailable && why == kSavedSelectionWait && report.error.empty()) {
+          report.preview = DescribeReload(current->live, current->persisted, report.saved);
+          report.status  = "Switch store tabs to review.";
+        } else if (!why.empty())
           report.status = "Waiting for the store…";
         if (unavailable)
           MarkOffers({}, false);
@@ -2539,6 +2552,7 @@ namespace
       ribbon.first_capture = Retry::Clock::now() + std::chrono::milliseconds(650);
     }
     ribbon.layout_frames = 3;
+    PullsAheadSelectionChanged();
   }
   void Unbind(auto original, RefineSelectionHeader* header)
   {
@@ -2550,6 +2564,14 @@ namespace
   void Frame()
   {
     receipts::game_thread = true;
+    if ((!receipts::Active().empty() || !cooldowns::Queue().empty()) && !ModSessionSuspended()) {
+      try {
+        receipts::Tick();
+        cooldowns::Tick(CurrentScope);
+      } catch (...) {
+        spdlog::warn("[PullCooldown] Unable to check pending receipts or refreshed offers");
+      }
+    }
     if (!ribbon.header)
       return;
     auto* header = Header();

@@ -136,13 +136,16 @@ inline Json Content(Object* content)
            })}};
 }
 
+inline Json Prices(Bundle* item)
+{
+  return List<"get_Cost">(item, [](Object* price) -> Json {
+    return {{"quantity", Value<"get_Quantity", uint32_t>(price)}, {"cost", List<"get_Cost_">(price, Resource)}};
+  });
+}
+
 inline Json Details(Bundle* item)
 {
-  return {{"prices", List<"get_Cost">(item,
-                                      [](Object* price) -> Json {
-                                        return {{"quantity", Value<"get_Quantity", uint32_t>(price)},
-                                                {"cost", List<"get_Cost_">(price, Resource)}};
-                                      })},
+  return {{"prices", Prices(item)},
           {"requires", List<"get_Requirements">(item, Resource)},
           {"conditions",
            List<"get_ShopRequirements">(item,

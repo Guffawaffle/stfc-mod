@@ -6,11 +6,13 @@
 #include "config.h"
 #include "installation.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 
 struct BattleResultHeader;
 std::string BattleEnemyName(int64_t loca_id);
@@ -56,6 +58,14 @@ struct FeatureInstallation {
 // Bootstrap/game thread only. Installation and frame delivery are separate observations, including when a
 // feature's hooks installed but the one shared FrameTick did not. No initialization is triggered by this query.
 std::span<const FeatureInstallation> FeatureInstallations();
+
+inline bool FeatureInstalled(std::string_view name, bool needs_frame)
+{
+  return std::ranges::any_of(FeatureInstallations(), [name, needs_frame](const FeatureInstallation& feature) {
+    return feature.name && name == feature.name && feature.state == InstallState::kInstalled
+           && (!needs_frame || feature.frame_ready);
+  });
+}
 
 // aai.cc: the private native product owns its two callbacks; host-owned
 // transactions, per-target reporting and the shared frame owner stay central.
@@ -372,6 +382,9 @@ void                   ClearBulkClaimData(bool factions, bool history);
 extern const Feature   kBulkSelectionHistory;
 extern const Feature   kBulkSelections;
 extern const Feature   kRefineryPulls;
+void                   PullsAheadSelectionChanged();
+bool                   PullsAheadDetailsOpen();
+void                   ClosePullsAheadDetails();
 extern const Feature   kStorePrompt;
 #if _WIN32
 extern const Feature kDonationLimit;

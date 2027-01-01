@@ -17,6 +17,7 @@
 #include "features/notification_audio.h"
 #include "features/officer_preview_state.h"
 #include "features/private_message_audio.h"
+#include "features/pull_cooldowns.h"
 #include "features/refinery_pulls.h"
 #include "features/ship_shortcut_hint.h"
 #include "features/store_input.h"
@@ -2212,6 +2213,84 @@ void EventStoreOfferSearch()
   Check(search.Take(root, true, false).empty() && !search, "A selected bucket clears the draft before field placement");
 }
 
+static void PullCooldowns()
+{
+  using namespace pull_cooldowns;
+  constexpr int64_t order = 1800000000000LL, hour = 3600000;
+  Check(Millis(order / 1000, 123456789) == order + 123 && !Millis(0, 0) && !Millis(1, -1) && !Millis(1, 1000000000)
+            && !Millis(INT64_MAX, 0),
+        "cooldown timestamps validate both fields");
+  constexpr auto ticks = 621355968000000000ULL + order * 10000ULL;
+  Check(UtcMillis(ticks | (1ULL << 62)) == order && !UtcMillis(ticks) && !UtcMillis(ticks | (2ULL << 62))
+            && !UtcMillis(ticks | (3ULL << 62)) && !UtcMillis(1ULL << 62) && !UtcMillis((2ULL << 62) - 1),
+        "only an absolute UTC timer can stand in for a missing deadline");
+  Check(Window{true, false, 1, 0}.Ready(order) && !Window{true, true, 1, 0}.Ready(order)
+            && !Window{true, false, 2, 0}.Ready(order) && !Window{true, false, 1, order + 1}.Ready(order)
+            && !Window{false, false, 1, 0}.Ready(order),
+        "only a ready, single-use offer starts an observation");
+  Check(Settled(2, 4) && !Settled(3, 4) && !Settled(2, 3) && !Settled(2, 5) && !Settled(nullptr, 4),
+        "failed, incomplete or unreadable claims cannot arm the timer");
+  const auto requested = Json::parse(R"([{"bundle":11,"quantity":1},{"bundle":12,"quantity":2}])");
+  Json       orders = Json::parse(R"([{"items":[{"bundle":12,"version":3}]},{"items":[{"bundle":11,"version":4}]}])");
+  orders[0]["items"].push_back(Json{{"bundle", 12}, {"version", 3}});
+  orders[0]["created_ms"] = order + 123;
+  orders[1]["created_ms"] = order;
+  Awards matches;
+  auto   match = [&](const Json& req, const Json& granted) {
+    return Match(req, granted, order - 50, order + 2450, matches);
+  };
+  Check(match(requested, orders).empty() && matches.size() == 2 && matches.at(11).created == order
+            && matches.at(12).created == order + 123 && matches.at(11).version == 4,
+        "order timestamps follow bundle IDs across reordered single and double pulls");
+  const auto cost = Json::parse(R"([{"id":"747099341","amount64":14300}])");
+  Purchase   p{11, {1, cost, 0}, matches.at(11), order - 50, order + 2450};
+  Window     after{true, true, 0, order + 22 * hour};
+  Check(Interval(p, after, cost) == 22 * hour && Interval(p, {true, true, 0, order + 70 * hour}, cost) == 70 * hour,
+        "late delivery never shortens a server interval");
+  Check(!Interval(p, {true, false, 0, after.opens}, cost) && !Interval(p, {true, true, 1, after.opens}, cost)
+            && !Interval(p, {false, true, 0, after.opens}, cost) && !Interval(p, {true, true, 0, order - 1}, cost)
+            && !Interval(p, after, Json::array()) && !Interval(p, after, nullptr),
+        "a stale, ambiguous or repriced timer cannot qualify");
+  p.offer.previous = after.opens;
+  Check(!Interval(p, after, cost), "a reused deadline is never a new sample");
+  auto reject = [&](auto edit) {
+    auto copy = orders;
+    edit(copy);
+    return !match(requested, copy).empty() && matches.empty();
+  };
+  Check(reject([](Json& a) { a.erase(0); }) && reject([](Json& a) { a[1] = a[0]; })
+            && reject([](Json& a) { a[0]["items"].erase(1); })
+            && reject([](Json& a) { a[0]["items"][1]["bundle"] = 11; })
+            && reject([](Json& a) { a[0]["items"][1]["version"] = 4; })
+            && reject([](Json& a) { a[0]["items"][1] = nullptr; }) && reject([](Json& a) { a[1]["items"].clear(); })
+            && reject([](Json& a) { a[1]["items"].push_back(Json{{"bundle", 11}, {"version", 4}}); })
+            && reject([](Json& a) { a[1]["items"][0]["bundle"] = 13; })
+            && reject([](Json& a) { a[1]["items"].push_back(a[0]["items"][0]); })
+            && reject([](Json& a) { a[1]["created_ms"] = nullptr; }) && reject([](Json& a) { a[1]["created_ms"] = 1; })
+            && reject([](Json& a) { a[0]["created_ms"] = 1900000000000LL; })
+            && !match(Json::array({requested[0], requested[0]}), orders).empty() && matches.empty(),
+        "incomplete, duplicated, unrelated or stale orders leave no partial observations");
+  for (const auto& qty : Json::array({0, -1, 2.5, "2", nullptr, 4294967298LL})) {
+    auto bad           = requested;
+    bad[1]["quantity"] = qty;
+    Check(!match(bad, orders).empty() && matches.empty(), "quantity must be a positive uint32");
+  }
+  // G6 Gas, Crystal and Ore from the first live recorder run. Each order
+  // contained two identical lines. The three deadlines differed by one second.
+  Json batch = Json::array(), receipts = Json::array();
+  for (int id : {644386911, 919038407, 1826159559}) {
+    batch.push_back({{"bundle", id}, {"quantity", 2}});
+    const Json line = {{"bundle", id}, {"version", 19}};
+    receipts.push_back({{"items", Json::array({line, line})}, {"created_ms", order + (id == 644386911 ? 0 : 1000)}});
+  }
+  Check(match(batch, receipts).empty() && matches.size() == 3, "three double pulls produce three awards");
+  for (const auto& [id, award] : matches) {
+    const auto deadline = order + 10 * hour + (id == 644386911 ? 0 : 1000);
+    Check(Interval({id, {2, cost, 0}, award, order - 50, order + 2450}, {true, true, 0, deadline}, cost) == 10 * hour,
+          "each repeated line shares its own order's ten hour timer");
+  }
+}
+
 static void RefineryPulls()
 {
   using namespace refinery_pulls;
@@ -2234,7 +2313,137 @@ static void RefineryPulls()
   Check(!Count({gas, 450000}, {gas, 180000}, {gas, 8000000})
             && !Count({gas, 1}, {gas, 1}, {gas + 1, 1}) && !Count({gas, 1}, {gas + 1, 1}, {gas + 1, 1}),
         "an outdated tier or an unrelated inventory cannot fund a card");
-  Check(Label(0) == "0 pulls" && Label(1) == "1 pull" && Label(44) == "44 pulls", "plain text pull counts");
+  Check(Label(0) == "0 PULLS" && Label(1) == "1 PULL" && Label(44) == "44 PULLS", "pull counts match chest casing");
+  Check(Amount(0) == "0" && Amount(2900) == "2.9K" && Amount(14750000) == "14.75M"
+            && Amount(6600000000000LL) == "6.6T" && Amount(179999) == "179999"
+            && Amount(INT64_MAX) == "9223372036854775807",
+        "shorten costs without rounding a shortfall into a funded pull");
+  Strip strip;
+  Check(strip.Update("2 CHESTS", 84) == "2 CHESTS  |  84 PULLS"
+            && strip.Update("2 CHESTS  |  84 PULLS", 1) == "2 CHESTS  |  1 PULL"
+            && strip.Update("2 CHESTS  |  1 PULL", {}) == "2 CHESTS",
+        "refresh replaces our suffix and release restores the quantity");
+  Check(strip.Update("3 TRUHEN", 0) == "3 TRUHEN  |  0 PULLS" && strip.Update("5 TRUHEN", {}) == "5 TRUHEN"
+            && strip.Update("", 4).empty(),
+        "recycled and empty localizations take priority");
+  const auto emblem = strip.Update("2 CHESTS", 40, 2);
+  Check(emblem.contains(kChestAtlas) && emblem.contains("> 2 | 40 ") && emblem.contains("PULLS")
+            && !emblem.contains("CHESTS") && strip.Update(emblem, 40, 2) == emblem,
+        "Faction Store combines one chest icon with the selected quantity and funded pulls");
+  const auto enaran = strip.Update("1 TRUHE", 200, 1);
+  Check(enaran.contains("> 1 | 200 ") && !enaran.contains("TRUHE") && strip.Update(enaran, {}) == "1 TRUHE",
+        "a recycled Faction card restores its latest localized quantity");
+  const auto empty = strip.Update("2 CHESTS", 0, 2);
+  Check(empty.contains("> 2 | 0 ") && strip.Update(empty, 1, 2).contains(">PULL<")
+            && strip.Update(strip.rendered, 84) == "2 CHESTS  |  84 PULLS" && strip.Update("", 40, 2).empty(),
+        "zero, singular, switching to Refinery and hidden Faction labels");
+  Check(FactionStrip(1, 1234).contains("> 1 | 1234 ") && FactionStrip(2, 15200000).contains("> 2 | 15.2M ")
+            && FactionStrip(1, 179999).contains("> 1 | 179999 ") && FitsFactionStrip(140) && !FitsFactionStrip(140.5f)
+            && !FitsFactionStrip(0),
+        "preserve exact large counts and reject missing or oversized width measurements");
+
+  auto shared = [&](int ready) {
+    Selection choices;
+    int64_t   id = 1;
+    for (uint64_t cost : {180000, 120000, 90000, 60000}) {
+      Check(choices.Add(id, 2, id <= ready ? 2 : 0, {gas, cost}, {gas, 15200000}), "valid tier in batch");
+      ++id;
+    }
+    Check(choices.Add(5, 1, 0, {gas + 1, 50}, {gas + 1, 100}) && choices.Add(6, 1, 1, {gas, 0}, {}),
+          "single and free offers");
+    return std::move(choices).Finish(6, ready + 1);
+  };
+  for (int ready : {0, 2, 4}) {
+    auto        totals = shared(ready);
+    const auto& m      = totals.at(gas);
+    Check(totals.size() == 1 && m.offers.size() == 4 && m.per_set == 450000 && m.Sets() == 33
+              && m.spend
+                     == (ready == 4   ? 450000
+                         : ready == 2 ? 300000
+                                      : 0)
+              && m.SetsAfter() == (ready == 4 ? 32 : 33),
+          "one pool per resource, separate full selection and first batch");
+    auto body = Breakdown(m);
+    Check(!body.contains("Not this claim") && body.contains("15,200,000 in stock  ·  450,000 per set"),
+          "show exact balances without a status on every offer");
+    if (ready == 0)
+      Check(SetsLabel(m.Sets()) == "33 full sets" && body.contains("None ready") && !body.contains("Cost now")
+                && !body.contains("After claim"),
+            "a cooldown is not a free claim");
+    if (ready == 2)
+      Check(body.contains("Cost now 300,000") && m.After() == 14900000 && body.find("This claim") < body.find("180K")
+                && body.find("120K") < body.find("Other selected offers")
+                && body.find("Other selected offers") < body.find("90K") && body.contains("After claim 14,900,000"),
+            "split the current claim from the other offers and show the projected balance");
+    if (ready == 4)
+      Check(!body.contains("Other selected offers") && !body.contains("None ready") && body.contains("Cost now 450,000")
+                && body.contains("14,750,000 (32 full sets)"),
+            "a full claim needs only one breakdown");
+  }
+  Check(Stock(0) == "0" && Stock(1000) == "1,000" && Stock(INT64_MAX) == "9,223,372,036,854,775,807",
+        "group exact balances without rounding");
+  Check(BarPage::For(704, 0, 0).count == 0 && BarPage::For(329, 1, 0).count == 0 && BarPage::For(704, 2, 0).count == 2
+            && BarPage::For(704, 2, 0).pages == 1,
+        "show both Outposts resources at once and suppress an empty or undersized bar");
+  for (float width : {330.f, 599.f, 600.f, 675.f, 676.f, 704.f}) {
+    for (size_t n = 1; n <= 9; ++n) {
+      Expansion state;
+      size_t    seen = 0;
+      do {
+        auto page = BarPage::For(width, n, state.page);
+        Check(page.first == seen && page.count && page.count <= 2 && page.cell >= 252
+                  && page.cell * page.count + 2 + (page.pages > 1 ? page.pager : 0) <= width,
+              "material pages fit and cover every resource in order");
+        seen += page.count;
+        state.Toggle(gas);
+        state.Advance(page.pages);
+        Check(!state.resource, "advancing closes the previous dropdown");
+      } while (state.page);
+      Check(seen == n, "last page wraps after the final material");
+    }
+  }
+  auto waiting                                                   = shared(0);
+  waiting.at(gas).name                                           = "Gas";
+  waiting.emplace(gas + 1, shared(2).at(gas)).first->second.name = "Ore";
+  Expansion selected;
+  selected.Toggle(gas);
+  const auto idle = Breakdown(waiting.at(selected.resource));
+  Check(idle.contains("Gas") && !idle.contains("Ore") && idle.contains("None ready"),
+        "the first dropdown shows only its own offers");
+  Check(BreakdownHeight(idle, 26) >= 6 * 25 && BreakdownHeight(idle, 210) > 210,
+        "a stale first measurement cannot hide offers, and wrapped lines keep their preferred height");
+  selected.Toggle(gas + 1);
+  const auto active = Breakdown(waiting.at(selected.resource));
+  Check(active.contains("Ore") && !active.contains("Gas") && active.contains("Cost now")
+            && !active.contains("None ready"),
+        "switching resources replaces the open breakdown");
+  Check(BreakdownHeight(active, 0) >= 8 * 25, "partial claims leave room for both group headings");
+  selected.Toggle(gas + 1);
+  Check(!selected.resource && SetsLabel(1) == "1 full set" && SetsLabel(0) == "0 full sets",
+        "repeat click collapses and counts have the correct label");
+
+  Selection mixed;
+  Check(mixed.Add(1, 1, 1, {gas, 25}, {gas, 3450}) && mixed.Add(2, 1, 1, {gas, 25}, {gas, 3450})
+            && mixed.Add(3, 1, 1, {gas, 175}, {gas, 3450}) && mixed.Add(4, 1, 1, {gas, 175}, {gas, 3450})
+            && mixed.Add(5, 1, 0, {gas + 1, 15}, {gas + 1, 29}) && mixed.Add(6, 1, 1, {gas + 1, 15}, {gas + 1, 29}),
+        "separate shared balances");
+  auto groups = std::move(mixed).Finish(6, 5);
+  Check(groups.size() == 2 && groups.at(gas).Sets() == 8 && groups.at(gas).After() == 3050
+            && groups.at(gas + 1).Sets() == 0 && groups.at(gas + 1).After() == 14,
+        "competing offers do not double-spend");
+  auto first = [&] {
+    Selection one;
+    Check(one.Add(1, 2, 2, {gas, 100}, {gas, 180}), "first tier");
+    return one;
+  };
+  Check(!first().Add(1, 2, 0, {gas, 100}, {gas, 180}) && !first().Add(2, 2, 0, {gas, 100}, {gas, 181})
+            && !first().Add(2, 2, 2, {gas, 81}, {gas, 180}) && !first().Add(2, 2, 1, {gas, 60}, {gas, 180})
+            && !first().Add(2, 2, 0, {gas, INT64_MAX}, {gas, 180}),
+        "reject duplicate, mixed snapshots, overspend, tier drift and overflow");
+  auto missing = first(), incomplete = first();
+  Check(missing.Add(2, 2, 0, {gas, 80}, {gas, 180}) && incomplete.Add(2, 2, 0, {gas, 80}, {gas, 180})
+            && std::move(missing).Finish(3, 1).empty() && std::move(incomplete).Finish(2, 2).empty(),
+        "incomplete tab and incomplete batch cannot report a subtotal");
   Check(NeedsRefresh(64) && NeedsRefresh(16384) && !NeedsRefresh(64 | 8192) && !NeedsRefresh(1),
         "resource and selection updates refresh once, while unrelated events do no work");
   toml::table effective;
@@ -2431,9 +2640,25 @@ static void ClaimCatalog()
   Check(ReviewWait(kSavedSelectionWait) == "Reloading selections… Buttons return automatically."
             && ReviewWait("Finish editing bulk selections.") == "Finish editing bulk selections.",
         "post-save reload is not a request to edit or manually refresh");
+  const Choices after_pull{{11, 2}, {12, 3}};
+  auto preview = DescribeReload(after_pull, after_pull, 3);
+  Check(preview.title == "2 selected in game" && preview.detail.starts_with("3 saved on this PC"),
+        "a post-purchase preview distinguishes persisted game choices from local history");
+  Check(DescribeReload(after_pull, {{11, 1}, {12, 3}}, 2).title == "Checking selections…"
+            && DescribeReload({}, {}, 2).title == "Checking selections…"
+            && !review::MatchesSelection(false, after_pull, after_pull),
+        "an empty, different or still loading list never authorizes a save");
   Retry retry;
   auto  now = Retry::Clock::time_point{};
   using namespace std::chrono_literals;
+  Retry resolved;
+  resolved.Schedule(now, "editing");
+  resolved.Resolved();
+  Check(!resolved.Due(now), "an unrelated resolution cannot disturb the editing backoff");
+  resolved.Schedule(now, kSavedSelectionWait);
+  resolved.Resolved();
+  Check(resolved.Due(now) && !resolved.Reloaded(now, [] { return false; }) && !resolved.Due(now),
+        "a pending-resolution callback wakes a checked read, not a save");
   Check(!retry.Due(now) && retry.Schedule(now, "binding") && !retry.Due(now + 249ms) && retry.Due(now + 250ms),
         "waiting starts a delayed retry without polling every frame");
   now += 250ms;
@@ -4080,6 +4305,17 @@ static void StoreAndHavenInputs()
     Check(!poll(false) && pressed == 1, "a closed-drawer automatic edit consumes the old selection's key");
     ++frame;
     Check(poll(false) && pressed == 2, "automatic recovery leaves the next frame available");
+    for (bool click : {false, true}) {
+      ++frame;
+      input.BeforeChange(!click, click, [&] { return frame; });
+      const int before = pressed;
+      Check(!poll(false) && !poll(false) && pressed == before,
+            "a quote rebuild or material toggle/page cannot submit a polled bulk claim");
+      ++frame;
+      Check(poll(false) && pressed == before + 1, "a new press works after material details close");
+    }
+    input.BeforeChange(false, false, [&] { return frame; });
+    Check(!input.Owns(false, [&] { return frame; }), "a passive rebuild does not consume normal shortcuts");
   }
   int      sent = 0;
   auto     send = [&] { ++sent; };
@@ -4296,6 +4532,7 @@ int main()
   RecycledCardDetails();
   BulkSelectionCopy();
   RefineryPulls();
+  PullCooldowns();
   BulkSelectionHistory();
   ClaimMemory();
   ClaimCatalog();

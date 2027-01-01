@@ -70,12 +70,7 @@ namespace
   }
 
   bool Installed(std::string_view name, bool needs_frame = false)
-  {
-    return std::ranges::any_of(FeatureInstallations(), [name, needs_frame](const FeatureInstallation& feature) {
-      return feature.name && name == feature.name && feature.state == InstallState::kInstalled
-             && (!needs_frame || feature.frame_ready);
-    });
-  }
+  { return FeatureInstalled(name, needs_frame); }
   Available Owner(const char* name, bool needs_frame = false)
   {
     return [name, needs_frame] { return Installed(name, needs_frame); };
@@ -1088,9 +1083,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
 
   BOOL("claims", ui, auto_open_bulk_claim_flyout, "Automatically open bulk claims", Owner("GiftsAutoOpen"), Live,
        "Open the bulk-claim drawer on supported screens.");
-  BOOL("claims", ui, show_refinery_pulls, "Show pulls left in the Refinery", Owner("RefineryPulls"), ReopenView,
-       "See how many pulls your stock covers at each selected Bulk Refine quantity. "
-       "Each card uses your full stock. Cooldowns and purchase limits still apply.");
+  BOOL("claims", ui, show_refinery_pulls, "Show pulls left in the Refinery and Faction Store",
+       Owner("RefineryPulls", /*needs_frame=*/true), ReopenView,
+       "Each chest strip shows how many pulls your stock covers for that offer alone. "
+       "Select a shared material to see costs. Saves prices and cooldowns locally for troubleshooting.");
   BOOL("claims", ui, show_alliance_games_research, "Show View Research in stores", Owner("AllianceGamesStore"), Live,
        "Check research materials in Alliance Games, Faction, Holodeck, Alliance Chests, shop lists and shop search. "
        "Materials with no visible projects show No Available Research. Alliance Games currency fixes stay active.");
