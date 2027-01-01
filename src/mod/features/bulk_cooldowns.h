@@ -208,12 +208,14 @@ inline void Tick(auto current_scope)
 {
   auto& pending = Queue();
   auto  now     = Clock::now();
-  if (pending.empty() || pending.begin()->first > now)
+  if (pending.empty())
     return;
   if (!Config::Get().ui.show_refinery_pulls) {
     pending.clear();
     return;
   }
+  if (pending.begin()->first > now)
+    return;
   const auto section = Hub::CurrentSection();
   auto*      shop    = shop_choices::Manager::Existing();
   for (int reads = 0; reads < 4 && !pending.empty() && pending.begin()->first <= now; ++reads) {

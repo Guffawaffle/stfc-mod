@@ -3,6 +3,7 @@
 #include "config.h"
 #include "features/bulk_menu.h"
 #include "features/features.h"
+#include "features/store_input.h"
 #include "features/store_prompt.h"
 #include "frame.h"
 #include "game/reward_upgrade_progress.h"
@@ -108,7 +109,9 @@ namespace
   // the atlas across scenes, so scrolling and rebinding never rebuild it.
   bool ChestIcon()
   {
-    static const auto atlas = [] {
+    // TMP keeps this atlas for the lifetime of the process. A native static
+    // destructor could free its GC handle after the Windows runtime exits.
+    static auto* const atlas = [] {
       constexpr int                        side = 24;
       std::array<uint8_t, side * side * 4> pixels{};
       for (int y = 3; y <= 20; ++y) {
@@ -127,10 +130,10 @@ namespace
       }
       auto texture = il2cpp::GcHandle::Strong(unity::Texture2D::FromRgba32(side, side, pixels));
       constexpr unity::inline_sprites::GlyphRect tile[] = {{0, 0, side, side}};
-      return unity::inline_sprites::RegisterAtlas(il2cpp::NewString(kChestAtlas), texture.Get<unity::Texture2D>(), tile,
-                                                  {1.15f, .82f});
+      return new il2cpp::GcHandle(unity::inline_sprites::RegisterAtlas(
+          il2cpp::NewString(kChestAtlas), texture.Get<unity::Texture2D>(), tile, {1.15f, .82f}));
     }();
-    return unity::Alive(atlas.Get());
+    return unity::Alive(atlas->Get());
   }
 
   // OnDidBindContext writes the localized chest text after the quantity
@@ -404,6 +407,9 @@ namespace
     { PointUp(selected != faction); }
   };
 
+  // The input was polled before Frame. Keep ownership outside the bar so
+  // rebuilding it cannot turn a dismiss or page click into a bulk claim.
+  store_input::DrawerInput details_input;
   class CostLine : private DropdownControls
   {
     il2cpp::GcHandle            header_, panel_, pager_;
@@ -505,6 +511,7 @@ namespace
 
     void Close()
     {
+      details_input.BeforeChange(Open(), false, [] { return unity::Time::frameCount(); });
       Destroy(panel_);
       expanded_.resource = 0;
       for (auto& button : buttons_)
@@ -513,6 +520,7 @@ namespace
 
     void Clear()
     {
+      details_input.BeforeChange(Open(), false, [] { return unity::Time::frameCount(); });
       Destroy(root_);
       *this = {};
     }
@@ -532,6 +540,7 @@ namespace
         more->SetIsOn(false);
         click = 0;
       }
+      details_input.BeforeChange(false, click.has_value(), [] { return unity::Time::frameCount(); });
       if ((click || Open()) && (BulkClaimMenuOpen() || store_prompt::Active())) {
         Close();
         return {};
@@ -635,6 +644,7 @@ namespace
   {
     dirty          = false;
     line           = {};
+    details_input  = {};
     pending_strips = false;
     captions.clear();
   }
@@ -717,7 +727,9 @@ void PullsAheadSelectionChanged()
 { refinery_pulls::dirty = true; }
 
 bool PullsAheadDetailsOpen()
-{ return refinery_pulls::line.Open(); }
+{
+  return refinery_pulls::details_input.Owns(refinery_pulls::line.Open(), [] { return unity::Time::frameCount(); });
+}
 
 void ClosePullsAheadDetails()
 { refinery_pulls::line.Close(); }

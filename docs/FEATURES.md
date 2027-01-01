@@ -83,11 +83,28 @@ The [shortcut reference](KEYMAPPING.md) lists the defaults.
 
 ## Rewards and interface
 
+### Pulls Ahead
+
+In the Refinery and Faction Store, each chest strip shows how many times you can afford
+the selected quantity for that offer alone. For example, **3 chests | 5 pulls** means
+you can afford five purchases of three chests. Cooldowns and purchase limits still apply.
+
+When selected offers share a material, the total beside **Bulk Refine** or **Bulk Claim**
+shows how many full sets that material covers. Select it to see what the next batch costs,
+which offers are in it and how much you’ll have left.
+
+Under **Claims & Confirmations**, **Show pulls left in the Refinery and Faction Store**
+is on by default. Reopen the store after changing it. While enabled, the mod saves local
+price and cooldown observations in `science/claims/*.cooldowns.jsonl` beside your settings.
+An order alone does not establish a cooldown. The mod also checks the refreshed offer.
+
 ### Claim Guard (preview)
 
 Choose your offers in the game's bulk editor. **Confirm** saves your choices for this account and store on this PC.
 You still choose when to claim.
 
+- Right after a pull, you may see separate counts for the game and your backup.
+  Claim Guard checks again automatically. If you need backup options right away, switch store tabs.
 - If you already have selections, open **Claim Guard** and choose **Keep My Selections**. **Later** skips
   setup for this store until you restart. Opening a store for the first time won’t save a list for you.
 - A check means the saved list matches the game. The number counts offers. An offer set to ×3 counts once.

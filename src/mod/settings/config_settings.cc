@@ -1088,10 +1088,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
 
   BOOL("claims", ui, auto_open_bulk_claim_flyout, "Automatically open bulk claims", Owner("GiftsAutoOpen"), Live,
        "Open the bulk-claim drawer on supported screens.");
-  BOOL("claims", ui, show_refinery_pulls, "Show pulls left in the Refinery and Faction Store", Owner("RefineryPulls"),
-       ReopenView,
+  BOOL("claims", ui, show_refinery_pulls, "Show pulls left in the Refinery and Faction Store",
+       Owner("RefineryPulls", /*needs_frame=*/true), ReopenView,
        "Each chest strip shows how many pulls your stock covers for that offer alone. "
-       "For shared materials, select the total by Bulk Refine or Bulk Claim to see the cost and remaining stock.");
+       "Select a shared material to see costs. Saves prices and cooldowns locally for troubleshooting.");
   BOOL("claims", ui, show_alliance_games_research, "Show View Research in stores", Owner("AllianceGamesStore"), Live,
        "Check research materials in Alliance Games, Faction, Holodeck, Alliance Chests, shop lists and shop search. "
        "Materials with no visible projects show No Available Research. Alliance Games currency fixes stay active.");

@@ -1037,6 +1037,7 @@ auto_open_bulk_claim_flyout = false
 
 # Show funded pulls on selected chest strips in the Refinery and Faction Store.
 # Each card uses your full stock. Shared materials show full sets and the next bulk cost.
+# Local price and cooldown observations go in science/claims/*.cooldowns.jsonl.
 # Cooldowns and purchase limits still apply. Reopen the store after changing this.
 show_refinery_pulls = true
 

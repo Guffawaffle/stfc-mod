@@ -4305,6 +4305,17 @@ static void StoreAndHavenInputs()
     Check(!poll(false) && pressed == 1, "a closed-drawer automatic edit consumes the old selection's key");
     ++frame;
     Check(poll(false) && pressed == 2, "automatic recovery leaves the next frame available");
+    for (bool click : {false, true}) {
+      ++frame;
+      input.BeforeChange(!click, click, [&] { return frame; });
+      const int before = pressed;
+      Check(!poll(false) && !poll(false) && pressed == before,
+            "a quote rebuild or material toggle/page cannot submit a polled bulk claim");
+      ++frame;
+      Check(poll(false) && pressed == before + 1, "a new press works after material details close");
+    }
+    input.BeforeChange(false, false, [&] { return frame; });
+    Check(!input.Owns(false, [&] { return frame; }), "a passive rebuild does not consume normal shortcuts");
   }
   int      sent = 0;
   auto     send = [&] { ++sent; };
