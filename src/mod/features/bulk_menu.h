@@ -485,6 +485,7 @@ class Menu : public DropdownMenu
                      kDialogTextColor, true)
              && Add(panel, Action::SaveList, "Keep My Selections", 14, 110, 238)
              && Add(panel, Action::NotNow, "Later", 260, 110, 122)
+             && (report_.undo.empty() || Add(panel, Action::Undo, "Undo", 14, 163, 100))
              && Add(panel, Action::Backup, "Manage Backup  ›", 192, 163, 190) && ShowBody();
     }
     const bool  healthy = safe && report_.list == ListState::Saved;
@@ -930,6 +931,7 @@ public:
   }
   void ListSaved(History history)
   {
+    report_.undo.clear();
     report_.list = ListState::Saved;
     report_.batch_history = std::move(history);
     report_.saved         = report_.selected;

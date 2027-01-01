@@ -2853,6 +2853,19 @@ static void ClaimRecovery()
                 && review::ForgetUnavailable(next, {"a", "A", "FactionSelection"}, item, {{11, 2}})
                 && next.at(10).removed && next.at(11).Remembered("A"),
             "an unsupported quantity or bulk offer can be forgotten individually without touching a live choice");
+      auto incomplete                                  = blocked;
+      incomplete["at_ms"]                              = 1;
+      incomplete["progress"]                           = Json::object();
+      incomplete["offers"]["10"]["details"]["rewards"] = nullptr;
+      auto            prior                            = Json::object();
+      trace::Findings findings;
+      trace::Compare(incomplete, prior, findings);
+      auto limited = review::Assess(incomplete, prior, {});
+      Check(!incomplete.at("offers").at("10").contains("details") && limited.contains(10) && limited.at(10).unsupported
+                && !limited.at(10).Individual() && !review::VerifiedMissing(limited.at(10)),
+            "a confirmed unsupported choice can still be removed when its reward details are incomplete");
+      incomplete["offers"]["10"]["bulk_eligible"] = nullptr;
+      Check(review::Assess(incomplete, prior, {}).empty(), "unknown bulk support cannot authorize removal");
       blocked["offers"]["10"]["bulk_eligible"] = true;
       blocked["offers"]["10"]["availability"]  = "Loading";
       Check(!review::Assess(blocked, {}, {}).at(10).unsupported, "a failed quantity read cannot authorize removal");

@@ -908,7 +908,25 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
     if (verified == q)
       t["verified_quantity"] = verified;
     auto* row = Entry(doc, "offers", key);
-    if (!row || !row->contains("details"))
+    if (!row)
+      continue;
+    // A verified loss of bulk or quantity support can be dismissed even if
+    // prices or rewards failed to load. Never offer recovery on that evidence.
+    if (!off && !live && !saved && t.value("confirmed", 0u) == q && !row->value("absent", false)
+        && doc.at("loaded").contains(key)) {
+      const auto eligible = row->value("bulk_eligible", Json(nullptr));
+      if (eligible == false || (eligible == true && row->value("availability", "") == "Quantity unavailable")) {
+        Item blocked{id, {row->value("name", ""), row->value("category", "")}, q, true};
+        if (!blocked.label.name.empty() && !blocked.label.category.empty()) {
+          blocked.unsupported      = true;
+          blocked.confirmed_client = doc.at("client").get<std::string>();
+          blocked.reason           = eligible == false ? "No longer offered in bulk" : "Quantity no longer offered";
+          results.emplace(id, std::move(blocked));
+        }
+        continue;
+      }
+    }
+    if (!row->contains("details"))
       continue;
     if (row->value("absent", false)) {
       // The observed transition is evidence for a single decision, never a batch restore.
@@ -1018,10 +1036,6 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
         item.terms = current;
         if (row->contains("previous_details"))
           item.prior_terms = row->at("previous_details");
-      } else if (confirmed
-                 && (row->at("bulk_eligible") == false || row->value("availability", "") == "Quantity unavailable")) {
-        item.unsupported = true;
-        item.reason = row->at("bulk_eligible") == false ? "No longer offered in bulk" : "Quantity no longer offered";
       } else
         item.reason = proven ? "Check availability and quantity in store" : "No verified save on this client";
     }

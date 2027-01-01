@@ -1321,6 +1321,7 @@ namespace
     if (!next || Observe() != state || !WriteHistory(state.scope, *history, *next, true))
       return false;
     postponed.erase(HistoryPath(state.scope));
+    ribbon.undo.reset();
     ribbon.menu.Checking();
     ribbon.menu.ListSaved(*next);
     spdlog::info("[BulkSelections] {} saved local selections={} verified=true", state.scope.key, state.live.size());
