@@ -155,10 +155,10 @@ private:
   // The list and transforms are borrowed for this synchronous visit only.
   struct Sidebar {
     SelectableList*                          list{};
-    int                                      count{}, selected{-1}, identified{}, fallback{}, groups{};
+    int                                      count{}, identified{}, fallback{}, groups{};
     std::string                              receiver, binding;
     std::map<std::string, unity::Transform*> anchors;
-    std::map<std::string, TabDestination>    routes;
+    TabTitles                                titles;
   };
 
   static std::string RowTitle(unity::GameObject* obj)
@@ -176,16 +176,8 @@ private:
     return {};
   }
 
-  static bool Selectable(shop_choices::CategoryRow* element)
-  {
-    if (!unity::ActiveAndEnabled(element) || !shop_choices::CategoryRow::Class::HasField<"_button", unity::Button*>())
-      return false;
-    auto* button = element->Field<"_button", unity::Button*>();
-    return unity::ActiveAndEnabled(button) && button->IsInteractable() && button->gameObject()->activeInHierarchy();
-  }
-
   static Sidebar Inspect(unity::GameObject* host, shop_choices::Context* context, bool factions,
-                         const std::map<std::string, size_t>& wanted, bool links)
+                         const std::map<std::string, size_t>& wanted, bool read_titles)
   {
     using namespace shop_choices;
     Sidebar result;
@@ -199,8 +191,6 @@ private:
     auto*                                    faction_rows = factions ? FactionTabs(context, list, count) : nullptr;
     auto                                     selected     = list->TryCall<"get_SelectedIndex", int32_t()>();
     auto* categories = !factions && selected ? RefineryTabs(context, list, count, selected.value) : nullptr;
-    if (selected && selected.value >= 0 && selected.value < count)
-      result.selected = selected.value;
     // Some skins bind the row receiver to a button context. Prefer the
     // managed category property on the boxed struct, then the active tab.
     for (int i = 0; i < count; ++i) {
@@ -221,12 +211,10 @@ private:
         result.binding  = data ? il2cpp::ClassName(data->klass) : "none";
       }
       std::string key;
-      bool        bound{};
       if (factions) {
         auto* faction = data ? data->As<FactionRowData>() : nullptr;
         if (!faction && faction_rows && data && list->DataItem(i) == data)
           faction = il2cpp::At(faction_rows, i);
-        bound = faction != nullptr;
         if (!faction && selected && selected.value == i)
           faction = context->Get<"SelectedFactionData", FactionRowData*>();
         auto id = faction ? faction->Get<"ID", int64_t>() : 0;
@@ -240,7 +228,6 @@ private:
           if (value)
             ++result.groups;
         }
-        bound = value.succeeded;
         if (!value && selected && selected.value == i)
           value = context->TryCall<"get_ShopCategory", Category()>();
         if (value)
@@ -250,9 +237,8 @@ private:
       }
       if (!key.empty())
         ++result.identified;
-      else if (!factions && !links) {
-        // Display-only fallback for localized/custom button contexts. Reject
-        // duplicates and never infer a selection target from visible text.
+      else if (!factions && !read_titles) {
+        // Display-only fallback for localized/custom button contexts.
         for (auto* text : il2cpp::Items(obj->GetComponentsInChildren<unity::TMP_Text>(false))) {
           auto value = text->TryCall<"get_text", Il2CppString*()>();
           if (!value || !value.value)
@@ -267,9 +253,10 @@ private:
       }
       if (key.empty() || !wanted.contains(key))
         continue;
-      if (links) {
-        const bool enabled = bound && result.selected >= 0 && (i == result.selected || Selectable(element));
-        result.routes[key].Observe(RowTitle(obj), i, enabled);
+      if (read_titles) {
+        auto [it, unique] = result.titles.emplace(key, RowTitle(obj));
+        if (!unique)
+          it->second.clear();
       } else {
         auto [it, unique] = result.anchors.emplace(key, component->transform());
         if (!unique)
@@ -280,36 +267,9 @@ private:
   }
 
 public:
-  static TabLinks Links(unity::GameObject* host, shop_choices::Context* context, bool factions,
-                        const std::map<std::string, size_t>& wanted)
-  {
-    TabLinks links;
-    auto     sidebar = Inspect(host, context, factions, wanted, true);
-    for (auto& [key, row] : sidebar.routes)
-      links.emplace(key, std::move(row.link));
-    return links;
-  }
-
-  static bool Navigate(unity::GameObject* host, shop_choices::Context* context, bool factions, const std::string& key)
-  {
-    if (key.empty() || !context || !context->Ready())
-      return false;
-    auto sidebar = Inspect(host, context, factions, {{key, 1}}, true);
-    auto it      = sidebar.routes.find(key);
-    if (it == sidebar.routes.end() || !it->second.link.enabled || !unity::Alive(sidebar.list))
-      return false;
-    const int target = it->second.index;
-    if (target == sidebar.selected)
-      return true;
-    if (!sidebar.list->TryCall<"RequestSelect", void(int32_t, bool)>(target, false))
-      return false;
-    if (!factions) {
-      auto* panel = ScreenManager::RegisteredController<shop_choices::CategorySidebar, shop_choices::Context>(context);
-      if (unity::ActiveAndEnabled(panel))
-        panel->TryCall<"SnapToSelectedElement", void()>();
-    }
-    return true;
-  }
+  static TabTitles Titles(unity::GameObject* host, shop_choices::Context* context, bool factions,
+                          const std::map<std::string, size_t>& wanted)
+  { return Inspect(host, context, factions, wanted, true).titles; }
 
   void Tabs(unity::GameObject* host, shop_choices::Context* context, bool factions)
   {

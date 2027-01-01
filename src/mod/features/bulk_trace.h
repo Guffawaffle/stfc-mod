@@ -33,6 +33,7 @@ struct Findings {
   std::map<int64_t, std::string> lines;
   std::map<int64_t, std::string> comparisons;
   review::Items                  review_items;
+  review::AwayNotes              away_notes;
   review::Items                  remembered;
   std::atomic<bool>              ready{};
   bool                           failed{};
@@ -319,6 +320,7 @@ inline bool Write(Job& job)
   auto diff  = Compare(doc, prior, *job.result);
   try {
     job.result->review_items = review::Assess(doc, prior, Previous(path("matches.json")));
+    job.result->away_notes   = review::ExplainAway(doc);
     review::ResolveNotices(
         job.result->review_items, doc, job.result->comparisons,
         [](std::string_view version) { return data_sync::DestinationFingerprint("claim-notice-1", version); },

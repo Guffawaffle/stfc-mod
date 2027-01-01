@@ -61,14 +61,26 @@ struct Item {
   bool                       unavailable{}; // Only in the open list, never a tile, alert or recovery candidate.
   bool                       unsupported{}; // The store withdrew bulk selection or the chosen quantity.
   bool                       namesake{};
+  std::optional<Label>       renamed_exchange;
   bool                       LocalOnly() const
   { return unavailable || unsupported; }
   const Label&              Target() const
-  { return level ? level->target : label; }
+  { return level ? level->target : renamed_exchange ? *renamed_exchange : label; }
   bool    Individual() const
   { return !LocalOnly() && guidance.empty() && (replacement || (missing && recoverable && !possible_offer)); }
 };
 using Items = std::map<int64_t, Item>;
+using AwayNotes = std::map<int64_t, std::string>;
+
+// The exported list excludes pending substitutions. An active selection
+// with an outstanding warning still blocks this backup preview.
+inline bool OnlyUnlistedReplacements(const Items& items, const Ids& unlisted)
+{
+  return std::ranges::all_of(items, [&](const auto& pair) {
+    const auto& item = pair.second;
+    return item.id == pair.first && item.replacement && item.Individual() && unlisted.contains(item.id);
+  });
+}
 
 // Check the whole review before filtering, paging or opening a single offer.
 inline void MarkNamesakes(Items& items)
@@ -86,7 +98,8 @@ inline void MarkNamesakes(Items& items)
 inline bool SavedAway(const Record& row, std::string_view client)
 { return row.Remembered(client) && !row.present && !row.review_required && row.last == row.confirmed; }
 
-inline void AddUnavailable(Items& items, const History& history, const Ids& absent, std::string_view client)
+inline void AddUnavailable(Items& items, const History& history, const Ids& absent, std::string_view client,
+                           const AwayNotes& notes = {})
 {
   for (auto id : absent) {
     auto it = history.find(id);
@@ -94,6 +107,8 @@ inline void AddUnavailable(Items& items, const History& history, const Ids& abse
       continue;
     Item item{id, it->second.label, it->second.confirmed};
     item.unavailable = true;
+    if (auto note = notes.find(id); note != notes.end())
+      item.reason = note->second;
     items.emplace(id, std::move(item));
   }
 }
@@ -670,6 +685,64 @@ inline std::optional<Upgrade> CompareUpgrade(const Json& before, const Json& now
     return {};
   return Upgrade{*price, *higher};
 }
+// A removed ID can still have a counterpart on the same tab. Explain the
+// current listing without making it a recovery target or changing history.
+inline AwayNotes ExplainAway(const Json& doc)
+{
+  AwayNotes notes;
+  if (!doc.value("complete", false) || !doc.value("settled", false) || !doc.contains("matches"))
+    return notes;
+  for (const auto& match : doc.at("matches")) {
+    const auto id  = match.value("missing", int64_t{});
+    const auto q   = match.value("confirmed", 0u);
+    const auto key = std::to_string(id);
+    auto*      old = Entry(doc, "offers", key);
+    if (id <= 0 || !q || match.value("removed", false) || !old || !old->value("absent", false)
+        || old->value("client", "").empty() || Entry(doc, "loaded", key)
+        || old->value("client", "") != doc.value("client", "") || !CompleteTerms(*old)
+        || old->value("type", "") != "virtual" || old->value("name", "").empty() || old->value("category", "").empty()
+        || !match.contains("candidates"))
+      continue;
+    std::string target;
+    for (const auto& candidate : match.at("candidates")) {
+      auto  k   = std::to_string(candidate.get<int64_t>());
+      auto* row = Entry(doc, "loaded", k);
+      if (!row || row->value("name", "") != old->value("name", "")
+          || row->value("category", "") != old->value("category", ""))
+        continue;
+      if (!target.empty()) {
+        target.clear();
+        break;
+      }
+      target = std::move(k);
+    }
+    auto* next = Entry(doc, "offers", target);
+    if (!next || !CompleteTerms(*next) || next->value("absent", false)
+        || next->value("name", "") != old->value("name", "")
+        || next->value("category", "") != old->value("category", "")
+        || next->value("client", "") != old->value("client", "") || next->value("type", "") != old->value("type", "")
+        || next->value("standing", Json(nullptr)) != old->value("standing", Json(nullptr)))
+      continue;
+    const auto& before = old->at("details");
+    const auto& now    = next->at("details");
+    if (before.at("rewards") != now.at("rewards") || !before.contains("requires") || !now.contains("requires")
+        || !before.at("requires").is_array() || !CompleteValue(before.at("requires"))
+        || before.at("requires") != now.at("requires"))
+      continue;
+    auto eligible = next->value("bulk_eligible", Json(nullptr));
+    if (eligible == true && next->value("selected", 0u) == q && next->value("saved", 0u) == q
+        && Quote(now, q).is_array() && Quote(before, q) == Quote(now, q))
+      notes[id] = fmt::format("New version already selected ×{}", q);
+    else if (eligible == false && now.at("prices").empty() && !next->value("selected", 0u) && !next->value("saved", 0u)
+             && !before.at("prices").empty()) {
+      // A capped reward can have an unpriced, non-bulk version. The
+      // eligibility flag alone cannot tell us the player's balance.
+      notes[id] = "Unavailable in bulk right now. Check the item limit.";
+    }
+  }
+  return notes;
+}
+
 inline const Json* Alternative(const Json& doc, const std::string& id, const Json& current, const Json& loaded)
 {
   auto* lost = Entry(doc, "offers", id);
@@ -832,18 +905,44 @@ inline std::optional<LevelChange> CompareLevel(const Label& old, const Label& ne
   return result;
 }
 
-// Compare only previously confirmed missing choices against a unique
-// next level in the same store. Never guess between coexisting offers.
+// Some refinery exchange upgrades drop the grade after the Mark. Keep
+// the Mark and every other word, including any numbers in the item name.
+inline std::string ExchangeName(std::string_view name)
+{
+  if (!name.starts_with("[Mark ") || !name.ends_with(" Exchange"))
+    return {};
+  auto end = name.find("] ");
+  if (end == name.npos || end <= 6)
+    return {};
+  auto body = name.substr(end + 2);
+  if (body.size() > 3 && body[0] == 'G' && body[1] >= '1' && body[1] <= '9' && body[2] == ' ')
+    body.remove_prefix(3);
+  return body.size() > 9 ? std::string(name.substr(0, end + 2)) + std::string(body) : std::string{};
+}
+
+inline bool DroppedGrade(const Label& old, const Label& next)
+{
+  return !old.category.empty() && old.category == next.category && old.name != next.name && !next.name.empty()
+         && ExchangeName(old.name) == next.name && ExchangeName(next.name) == next.name;
+}
+
+// A level or exchange change needs one current target in the same store.
+// The family key is only a shortlist. Verify both sets of terms below.
 inline void AddLevelChanges(Items& items, const Json& doc)
 {
   if (!doc.contains("loaded") || !doc["loaded"].is_object() || doc.value("client", "").empty())
     return;
-  using Family = std::pair<std::string_view, std::string_view>;
-  auto family  = [](const Json& r) -> Family {
+  using Family        = std::pair<std::string_view, std::string>;
+  const bool refinery = doc.value("store", "") == Refinery;
+  auto       family   = [refinery](const Json& r) -> Family {
     if (!r.contains("name") || !r["name"].is_string() || !r.contains("category") || !r["category"].is_string())
       return {};
-    return {LevelCategory(r["category"].get_ref<const std::string&>()),
-            ParseLevel(r["name"].get_ref<const std::string&>()).name};
+    const auto& name     = r["name"].get_ref<const std::string&>();
+    const auto& category = r["category"].get_ref<const std::string&>();
+    auto        level    = ParseLevel(name);
+    if (!level.name.empty())
+      return {LevelCategory(category), std::string(level.name)};
+    return refinery ? Family{category, ExchangeName(name)} : Family{};
   };
   std::map<Family, std::string> current;
   for (auto& [key, row] : doc.at("loaded").items()) {
@@ -884,10 +983,22 @@ inline void AddLevelChanges(Items& items, const Json& doc)
     if (was != now && !(was.is_null() && now == 0 && old->at("category") != next->at("category")))
       continue;
     Item item{id, {old->at("name"), old->at("category")}, q};
-    item.level =
-        CompareLevel(item.label, {next->at("name"), next->at("category")}, q, old->at("details"), next->at("details"));
-    if (!item.level)
-      continue;
+    Label label{next->at("name"), next->at("category")};
+    if (refinery && DroppedGrade(item.label, label)) {
+      if (old->value("bulk_eligible", Json(nullptr)) != true || t.value("observed_only", false))
+        continue;
+      item.upgrade = CompareUpgrade(old->at("details"), next->at("details"), q);
+      if (!item.upgrade)
+        continue;
+      item.renamed_exchange = label;
+      item.confirmed_client = doc.at("client").get<std::string>();
+      const auto& price     = item.upgrade->price;
+      item.delta.cost       = {"Cost", Amount(price.previous), Amount(price.current), price.resource, true};
+    } else {
+      item.level = CompareLevel(item.label, label, q, old->at("details"), next->at("details"));
+      if (!item.level)
+        continue;
+    }
     item.possible_offer = target;
     item.replacement    = true;
     item.warning        = TileCaption(item);
@@ -1013,7 +1124,7 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
         if (!blocked.label.name.empty() && !blocked.label.category.empty()) {
           blocked.unsupported      = true;
           blocked.confirmed_client = doc.at("client").get<std::string>();
-          blocked.reason           = eligible == false ? "No longer offered in bulk" : "Quantity no longer offered";
+          blocked.reason           = eligible == false ? "Unavailable in bulk right now" : "Quantity no longer offered";
           results.emplace(id, std::move(blocked));
         }
         continue;
@@ -1153,7 +1264,9 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
   std::map<int64_t, size_t> targets;
   for (const auto& [id, i] : results)
     ++targets[Tile(i)];
-  std::erase_if(results, [&](const auto& pair) { return pair.second.level && targets[Tile(pair.second)] != 1; });
+  std::erase_if(results, [&](const auto& pair) {
+    return (pair.second.level || pair.second.renamed_exchange) && targets[Tile(pair.second)] != 1;
+  });
   for (auto& [id, i] : results)
     if (i.replacement && targets[Tile(i)] != 1)
       i.replacement = false;

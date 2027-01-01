@@ -31,7 +31,7 @@ struct Report {
   bool                           can_copy{};
   review::Items                  review_items;
   bool                           only_absent{};
-  Ids                            absent;
+  Ids                             absent, unlisted;
   Choices                        parked;
   std::string                    undo;
   bool                           can_review{};
@@ -46,6 +46,7 @@ struct Report {
   std::optional<Snapshot>        snapshot;
   std::optional<SelectionPreview> preview;
   bool                            backup_only{};
+  review::AwayNotes               away_notes;
 };
 
 enum class Action {
@@ -82,7 +83,6 @@ enum class Action {
   Price,
   Forever,
   Leave,
-  GoToTab,
   TabChanged
 };
 
@@ -99,7 +99,7 @@ class Menu : public DropdownMenu
   Report                                report_;
   il2cpp::GcHandle                      body_;
   StoreTab                              tab_;
-  TabLinks                              links_;
+  TabTitles                             titles_;
   size_t                                review_page_{};
   bool                                  backup_{}, details_{};
   // Zero is the verified group. Real offer IDs are strictly positive.
@@ -258,33 +258,12 @@ private:
     return name;
   }
 
-  // One transparent hit area for the heading and reason, ending above
-  // the decision controls. The title never doubles as a Keep action.
-  bool OfferHeading(unity::RectTransform* rect, const review::Item& item, std::string_view name, float w, float inset,
-                    float height)
+  bool OfferHeading(unity::RectTransform* rect, const review::Item& item, std::string_view name, float w, float inset)
   {
-    const auto key    = review::TabKey(item.Target());
-    auto       link   = links_.find(key);
-    const bool active = link != links_.end() && link->second.enabled && removing_ != item.id;
-    auto       title  = Category(key);
-    if (active)
-      title += "  ›";
+    const auto  title = Category(review::TabKey(item.Target()));
     const float space = title.size() <= 10 ? 108.f : 178.f;
-    if (!Text(rect, name, inset, 1, w - inset - space - 20, 28, 19, Align::Left)
-        || !Text(rect, title, w - space - 12, 1, space, 28, 17, Align::Right, active ? edge : kDialogTextColor))
-      return false;
-    if (active) {
-      il2cpp::GcHandle hit;
-      if (!Part(rect, hit, "StoreLink", 0, 0, w, height - 2, {0, 0, 0, 0}))
-        return false;
-      auto* obj    = hit.Get<unity::GameObject>();
-      auto  toggle = Button(obj);
-      if (!toggle)
-        return false;
-      controls_.push_back({std::move(toggle), Action::GoToTab, item.id});
-      obj->SetActive(true);
-    }
-    return true;
+    return Text(rect, name, inset, 1, w - inset - space - 20, 28, 19, Align::Left)
+           && Text(rect, title, w - space - 12, 1, space, 28, 17, Align::Right, kDialogTextColor);
   }
 
   bool ComparisonRow(unity::RectTransform* rect, const review::Item& item)
@@ -297,7 +276,7 @@ private:
              && Text(rect, value.previous, 380, y, 124, 28, 20, Align::Center)
              && Text(rect, value.current, 514, y, 128, 28, 20, Align::Center, value.worse ? kDialogWarningColor : edge);
     };
-    if (!OfferHeading(rect, item, fmt::format("{} ×{}", ReviewName(item), item.quantity), width - 20, 12, 29)
+    if (!OfferHeading(rect, item, fmt::format("{} ×{}", ReviewName(item), item.quantity), width - 20, 12)
         || !Text(rect, delta.alternate ? "Alternate" : "Previous", 380, 25, 124, 21, 16, Align::Center,
                  kDialogTextColor)
         || !Text(rect, possible ? "Possible match" : "Current", 514, 25, 128, 21, 16, Align::Center, edge)
@@ -327,8 +306,8 @@ private:
   std::string Category(std::string_view key) const
   {
     auto category = review::LevelCategory(key);
-    if (auto it = links_.find(NameKey(std::string(category))); it != links_.end() && !it->second.title.empty())
-      return it->second.title;
+    if (auto it = titles_.find(NameKey(std::string(category))); it != titles_.end() && !it->second.empty())
+      return it->second;
     if (NameKey(std::string(category)) == tab_.category && !tab_.title.empty())
       return tab_.title;
     if (category == "factions #2113010081")
@@ -397,11 +376,11 @@ private:
   {
     RowText row{fmt::format("{} ×{}", ReviewName(item), item.quantity)};
     if (removing_ == item.id)
-      row.reason = "Remove from saved list?";
+      row.reason = item.unavailable ? "Remove the old saved selection?" : "Remove from saved list?";
     else if (item.unsupported)
       row.reason = item.reason;
     else if (item.unavailable) {
-      row.reason = "Not in store";
+      row.reason = item.reason.empty() ? "Not in store" : item.reason;
       row.quiet  = true;
     } else if (item.level) {
       const auto& level = *item.level;
@@ -455,7 +434,7 @@ private:
     if (!Text(rect, row.reason, inset, 27, w - inset - 14, y - 28, 17, Align::Left,
               row.quiet ? kDialogTextColor : kDialogWarningColor, true))
       return false;
-    if (item ? !OfferHeading(rect, *item, row.claim, w, inset, y)
+    if (item ? !OfferHeading(rect, *item, row.claim, w, inset)
              : !Text(rect, row.claim, inset, 1, w - inset - 14, 28, 19, Align::Left))
       return false;
     const float left = (w - 36) * .58f, right = w - 36 - left;
@@ -464,7 +443,8 @@ private:
              && Add(rect, Action::CancelRemove, "Cancel", 22 + left, y, right, true, id);
     if (item && item->unavailable)
       return Add(rect, Action::Park, "Keep for Later", 14, y, left, true, id)
-             && Add(rect, Action::AskRemove, "Remove", 22 + left, y, right, true, id);
+             && Add(rect, Action::AskRemove, item->reason.empty() ? "Remove" : "Remove Old", 22 + left, y, right, true,
+                    id);
     if (item && item->unsupported)
       return Add(rect, Action::Refresh, "Check Again", 14, y, left, true, id)
              && Add(rect, Action::AskRemove, "Remove", 22 + left, y, right, report_.batch_history.has_value(), id);
@@ -503,15 +483,17 @@ private:
     constexpr float w = 396;
     const bool clear = (report_.backup_only || report_.batch_history) && report_.review_items.empty() && hidden_.empty()
                        && deferred_.empty();
-    const bool safe   = clear && report_.list != ListState::Review;
+    const bool safe   = clear && (report_.backup_only || report_.list != ListState::Review);
     const bool save   = safe && report_.can_copy;
     if (backup_) {
       auto* panel = Prepare(parent, layout.left, report_.backup_only ? 146 : 216, w);
       if (!Header(panel, w, "Manage Backup", true))
         return false;
-      auto info = !message_.empty()
-                      ? message_
-                      : fmt::format("{} saved on this PC  ·  {} selected in game", report_.saved, report_.selected);
+      auto info = message_;
+      if (info.empty())
+        info = report_.backup_only
+                   ? fmt::format("Export saves your {} active selections. Import lets you compare.", report_.selected)
+                   : fmt::format("{} saved on this PC  ·  {} selected in game", report_.saved, report_.selected);
       if (!Text(panel, info, 14, 46, w - 28, 43, 18, Align::Left, edge, true))
         return false;
       if (!busy_
@@ -536,7 +518,12 @@ private:
     const bool  healthy = safe && report_.list == ListState::Saved;
     std::string title   = report_.cleared ? "No selections saved" : "No selections saved yet";
     std::string detail  = report_.cleared ? "" : "Choose your claims in the game to get started.";
-    if (report_.postponed && save && !healthy) {
+    if (report_.backup_only && !report_.unlisted.empty()) {
+      title  = fmt::format("{} selected in game", report_.selected);
+      detail = report_.unlisted.size() == 1
+                   ? "1 older selection is still saved on this PC."
+                   : fmt::format("{} older selections are still saved on this PC.", report_.unlisted.size());
+    } else if (report_.postponed && save && !healthy) {
       title  = "Save your selections";
       detail = "Choose Manage Backup to save your current list.";
     } else if (healthy) {
@@ -630,7 +617,8 @@ private:
       if (!Add(panel, Action::KeepList, "Cancel", 10, y + 2, 152))
         return false;
       if (report_.backup_only) {
-        if (!Text(panel, "Switch store tabs to replace.", 170, y, 214, 40, 16, Align::Center, kDialogTextColor, true))
+        if (!Text(panel, "Compare only while the store updates.", 170, y, 214, 40, 16, Align::Center, kDialogTextColor,
+                  true))
           return false;
       } else if (!Add(panel, Action::ReviewChanges, "Replace Saved List", 170, y + 2, 214))
         return false;
@@ -696,7 +684,7 @@ private:
       } else if (!item->guidance.empty()) {
         const auto name = ReviewName(*item);
         if (!Text(rect, item->warning, 12, 34, 630, 30, 19, Align::Left, kDialogWarningColor)
-            || !OfferHeading(rect, *item, name, w - 20, 12, 66)
+            || !OfferHeading(rect, *item, name, w - 20, 12)
             || !Text(rect, item->guidance, 12, 83, 494, 44, 18, Align::Left)
             || !Add(rect, item->forget_only ? Action::Remove : Action::Later, item->forget_only ? "Forget" : "Later",
                     522, 86, 120, true, item->id))
@@ -866,7 +854,7 @@ public:
     ResetReview();
     report_  = {};
     tab_     = {};
-    links_.clear();
+    titles_.clear();
   }
 
   void Clear()
@@ -927,11 +915,11 @@ public:
     std::erase_if(
         items, [&](const auto& row) { return !review::Indicators::Show(row.first, row.second, report_.can_choose); });
     if (report_.batch_history)
-      review::AddUnavailable(items, *report_.batch_history, report_.absent, scope.client);
+      review::AddUnavailable(items, *report_.batch_history, report_.absent, scope.client, report_.away_notes);
     std::map<std::string, size_t> tabs;
     for (const auto& [_, item] : items)
       ++tabs[review::TabKey(item.Target())];
-    links_ = tabs.empty() ? TabLinks{} : resolve(tabs);
+    titles_ = tabs.empty() ? TabTitles{} : resolve(tabs);
     review::MarkNamesakes(items);
     if (report_.batch_history)
       review::DeferUnavailable(items, deferred_, report_.parked);
@@ -944,18 +932,12 @@ public:
     single_              = items.size() == 1;
     report_.review_items = std::move(items);
   }
-  std::string Destination() const
-  {
-    auto it = report_.review_items.find(notice_id_);
-    if (it == report_.review_items.end() || it->second.id != notice_id_ || removing_ == notice_id_)
-      return {};
-    auto key = review::TabKey(it->second.Target());
-    return links_.contains(key) && links_.at(key).enabled ? key : std::string{};
-  }
   const std::optional<History>& BatchHistory() const
   { return report_.batch_history; }
   const Ids& Absent() const
   { return report_.absent; }
+  const Ids& Unlisted() const
+  { return report_.unlisted; }
   bool BackupOnly() const
   { return report_.backup_only; }
   bool CanImport() const

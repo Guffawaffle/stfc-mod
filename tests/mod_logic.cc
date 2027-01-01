@@ -2629,17 +2629,7 @@ static void ClaimCatalog()
     Check(vault == "refining emperors vault" && CategoryTitle(vault) == "GS-31"
               && review::TabKey({"Same offer", "Factions #123"}) == "factions #123"
               && review::TabKey({"Same offer", "Factions #456"}) != "factions #123",
-          "refinery links use the category while factions keep their exact ID");
-    TabDestination route;
-    route.Observe("GS-31", 24, true);
-    Check(route.link.enabled && route.index == 24 && route.link.title == "GS-31", "one bound sidebar target");
-    route.Observe("GS-31", 19, true);
-    route.Observe("GS-31", 4, true);
-    Check(!route.link.enabled && route.index < 0, "duplicate targets never resolve to the last row");
-    TabDestination disabled;
-    disabled.Observe("GS-31", 25, false);
-    Check(!disabled.link.enabled && disabled.index < 0 && disabled.link.title == "GS-31",
-          "an unavailable row can name the store without navigating");
+          "refinery labels use the category while factions keep their exact ID");
   }
   OfferGroups groups(lists);
   Check(groups.with_store_id == 3 && groups.shared == 1 && groups.simultaneous == 1 && groups.differing_standing == 1
@@ -2671,7 +2661,8 @@ static void ClaimCatalog()
         "post-save reload is not a request to edit or manually refresh");
   const Choices after_pull{{11, 2}, {12, 3}};
   auto preview = DescribeReload(after_pull, after_pull, 3);
-  Check(preview.title == "2 selected in game" && preview.detail.starts_with("3 saved on this PC"),
+  Check(preview.title == "2 selected in game" && preview.detail.starts_with("3 saved on this PC")
+            && !preview.detail.contains("Switch store tabs"),
         "a post-purchase preview distinguishes persisted game choices from local history");
   Check(DescribeReload(after_pull, {{11, 1}, {12, 3}}, 2).title == "Checking selections…"
             && DescribeReload({}, {}, 2).title == "Checking selections…"
@@ -3479,6 +3470,105 @@ static void ClaimRecovery()
       prefs[194]  = 2;
       active[100] = 1;
       Check(!review::VerifiedPending(active, prefs, true, 6, remaining), "a live edit blocks recovery after View");
+    }
+    {
+      History       remembered;
+      const Choices active{{10, 2}, {20, 1}}, pending{{10, 2}, {20, 1}, {40, 1}};
+      const Ids     away{40, 50};
+      Remember(remembered, pending);
+      remembered[50].last = 1;
+      for (auto& [id, row] : remembered) {
+        row.confirmed        = row.last;
+        row.confirmed_client = scope.client;
+      }
+      Check(MatchesActiveBackup(scope, remembered, active, pending, away, true)
+                && MatchesActiveBackup(scope, remembered, active, active, away, false)
+                && !MatchesBackup(scope, remembered, active, active)
+                && !review::MatchesSelection(false, active, active),
+            "after Keep and Confirm, a verified active list can be exported without permitting writes");
+      Check(!MatchesActiveBackup(scope, remembered, active, pending, away, false)
+                && !MatchesActiveBackup(scope, remembered, active, pending, {40, 60}, true)
+                && !MatchesActiveBackup(scope, remembered, active, pending, {40}, true)
+                && !MatchesActiveBackup(scope, remembered, active, {{10, 2}, {20, 1}, {40, 2}}, away, true)
+                && !MatchesActiveBackup(scope, remembered, active, {{10, 2}, {30, 1}, {40, 1}}, away, true),
+            "every inactive ID and quantity must be accounted for");
+      remembered[20].review_required = true;
+      Check(!MatchesActiveBackup(scope, remembered, active, active, away, false), "an unresolved edit locks backup");
+    }
+    {
+      auto doc       = sample;
+      doc["store"]   = scope.key;
+      doc["settled"] = true;
+      auto& old      = doc["offers"]["10"];
+      auto& next     = doc["offers"]["20"];
+      auto& tracked  = doc["tracked"]["10"];
+      old.erase("possible_id");
+      old["name"] = tracked["name"] = "[Mark III] G6 Borg Type 03 Exchange";
+      next["name"]                  = "[Mark III] Borg Type 03 Exchange";
+      old["category"] = next["category"] = tracked["category"] = "refining continuum resources";
+      tracked["confirmed"]                                     = 2;
+      tracked["saved"]                                         = 0;
+      old["bulk_eligible"]                                     = true;
+      next["details"]["prices"][0]["cost"][0]["amount64"]      = 3000;
+      doc["loaded"]["20"]                                      = next;
+      auto choices                                             = review::Assess(doc, {}, {});
+      Check(choices.contains(10) && choices.at(10).renamed_exchange && choices.at(10).upgrade,
+            "a unique Mark exchange dropping only the grade can show a price increase");
+      Check(review::OnlyUnlistedReplacements(choices, {10, 40}) && !review::OnlyUnlistedReplacements(choices, {40}),
+            "a pending replacement leaves the verified active list available for export");
+      auto  change         = choices.at(10);
+      auto  history        = h;
+      auto& rec            = history.at(10);
+      rec.label            = change.label;
+      rec.confirmed        = 2;
+      rec.confirmed_client = scope.client;
+      rec.automatic        = "always";
+      auto plan            = review::Select(change, Forever, scope, history, live, live, checksum);
+      Check(plan && plan->history.at(20).label == change.Target()
+                && change.Target().name == next.at("name").get<std::string>()
+                && plan->history.at(20).automatic == "always" && plan->history.at(10).removed
+                && !review::Select(change, Automatic, scope, history, live, live, checksum)
+                && review::VisibleRestores({&change}, 0, 1).empty(),
+            "a renamed exchange requires individual approval and records its new title");
+      change.renamed_exchange->name = "[Mark IV] Borg Type 03 Exchange";
+      Check(!review::Select(change, Forever, scope, history, live, live, checksum),
+            "recheck the exchange title at click");
+      auto reject = [&](auto alter) {
+        auto copy = doc;
+        alter(copy);
+        Check(!review::Assess(copy, {}, {}).contains(10), "ambiguous or different exchange is not a replacement");
+      };
+      reject([](Json& d) { d["loaded"]["21"] = d["loaded"]["20"]; });
+      reject([](Json& d) {
+        d["tracked"]["11"] = d["tracked"]["10"];
+        d["offers"]["11"]  = d["offers"]["10"];
+      });
+      reject([](Json& d) { d["offers"]["20"]["details"]["rewards"]["static"][0]["quantity"] = 8; });
+      reject([](Json& d) { d["offers"]["20"]["details"]["prices"][0]["cost"][0]["id"] = "300"; });
+      reject(
+          [](Json& d) { d["loaded"]["20"]["name"] = d["offers"]["20"]["name"] = "[Mark III] Borg Type 04 Exchange"; });
+      reject([](Json& d) { d["store"] = std::string(Factions); });
+      reject([](Json& d) { d["offers"]["20"]["bulk_eligible"] = false; });
+      reject([](Json& d) { d["offers"]["20"]["selected"] = 2; });
+
+      old["name"] = tracked["name"] = next["name"] = "Officers Acquisition";
+      next["saved"] = next["selected"] = 2;
+      next["details"]                  = old["details"];
+      doc["loaded"]["20"]              = next;
+      doc["matches"] = Json::array({Json{{"missing", 10}, {"confirmed", 2}, {"candidates", Json::array({20, 21})}}});
+      doc["loaded"]["21"] = next;
+      Check(review::ExplainAway(doc).empty(), "never guess between listings on the same tab");
+      doc["loaded"]["21"]["category"] = "different tab";
+      Check(review::ExplainAway(doc).at(10) == "New version already selected ×2",
+            "recognize an existing new selection");
+      next["selected"] = next["saved"] = 0;
+      next["bulk_eligible"]            = false;
+      next["details"]["prices"]        = Json::array();
+      doc["loaded"]["20"]              = next;
+      Check(review::ExplainAway(doc).at(10).contains("Check the item limit") && review::Assess(doc, {}, {}).empty(),
+            "an unpriced non-bulk listing is a hint, never a restore or a claim that inventory is full");
+      doc["settled"] = false;
+      Check(review::ExplainAway(doc).empty(), "do not infer availability from a partial list");
     }
     {
       const Scope factions{"main", "A", std::string(Factions)};

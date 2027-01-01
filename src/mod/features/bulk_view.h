@@ -70,7 +70,33 @@ inline bool MatchesBackup(const Scope& scope, const History& history, const Choi
          && SavedList(history, live, scope.client) == ListState::Saved;
 }
 
-// A purchase can leave the native load flag down until the next tab change.
+// A save can leave absent IDs in the game's pending dictionary, even after
+// Confirm drops them from preferences. Only the active list can be exported.
+// This check never authorizes a write or treats a pending ID as removed.
+inline bool MatchesActiveBackup(const Scope& scope, const History& history, const Choices& live,
+                                const Choices& persisted, const Ids& unlisted, bool verified_pending)
+{
+  if (unlisted.empty())
+    return MatchesBackup(scope, history, live, persisted);
+  if (!scope.Valid() || live.empty() || (live != persisted && !verified_pending))
+    return false;
+  const auto memory = CountMemory(history, live, scope.client);
+  if (!memory.OnlyAbsent(unlisted.size()) || memory.total != live.size() + unlisted.size())
+    return false;
+  for (auto id : unlisted) {
+    auto row = history.find(id);
+    if (live.contains(id) || row == history.end() || !row->second.Remembered(scope.client))
+      return false;
+  }
+  for (const auto& [id, q] : live)
+    if (!persisted.contains(id) || persisted.at(id) != q)
+      return false;
+  for (const auto& [id, q] : persisted)
+    if (!live.contains(id) && (!unlisted.contains(id) || history.at(id).confirmed != q))
+      return false;
+  return true;
+}
+
 // Report only what we could read. Equal counts alone never prove a match.
 struct SelectionPreview {
   std::string title, detail;
@@ -78,9 +104,9 @@ struct SelectionPreview {
 inline SelectionPreview DescribeReload(const Choices& live, const Choices& persisted, size_t saved)
 {
   if (live.empty() || live != persisted)
-    return {"Checking selections…", "Switch store tabs to finish checking."};
+    return {"Checking selections…", "Waiting for the game to finish updating your list."};
   return {fmt::format("{} selected in game", live.size()),
-          fmt::format("{} saved on this PC. Switch store tabs for backup options.", saved)};
+          fmt::format("{} saved on this PC. Checking for changes…", saved)};
 }
 
 inline std::string    ReviewWait(std::string_view reason)
@@ -152,31 +178,8 @@ struct StoreTab {
   bool        operator==(const StoreTab&) const = default;
 };
 
-// Only display data crosses a redraw. Native rows and their order can change
-// while a review is open, so resolve the key again on a click.
-struct TabLink {
-  std::string title;
-  bool        enabled{};
-};
-using TabLinks = std::map<std::string, TabLink>;
-
-struct TabDestination {
-  TabLink link;
-  int     index{-1};
-  bool    seen{};
-  void    Observe(std::string title, int row, bool selectable)
-  {
-    if (seen) {
-      link  = {};
-      index = -1;
-      return;
-    }
-    seen = true;
-    link = {std::move(title), selectable};
-    if (selectable)
-      index = row;
-  }
-};
+// Only the text of unambiguous sidebar rows survives a redraw.
+using TabTitles = std::map<std::string, std::string>;
 
 inline std::string CategoryKey(std::string category, int64_t faction)
 {

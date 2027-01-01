@@ -52,7 +52,7 @@ namespace
     History                 history;
     std::set<std::string>   tracked_names;
     Catalog                 catalog;
-    Ids                     absent;
+    Ids                     absent, unlisted;
     probe::Json             offers = probe::Json::object();
     probe::Json             progress;
     uint64_t                elapsed_us{}, max_slice_us{};
@@ -828,11 +828,17 @@ namespace
         review::ObserveLabel(row, it->second.label, offer->at("details"), state.scope, Checksum);
     }
     const auto lists = Inspect(history, catalog, state.live, backup, state.persisted, state.settled, complete);
-    if (complete && state.settled)
-      for (const auto& row : lists.unseen)
-        if (!row.selected && !state.persisted.contains(row.id)
-            && review::SavedAway(history.at(row.id), state.scope.client))
+    if (complete) {
+      for (const auto& row : lists.unseen) {
+        if (row.selected)
+          continue;
+        const auto& saved = history.at(row.id);
+        if (!state.settled && saved.Remembered(state.scope.client))
+          state.unlisted.insert(row.id);
+        else if (state.settled && !state.persisted.contains(row.id) && review::SavedAway(saved, state.scope.client))
           state.absent.insert(row.id);
+      }
+    }
     state.assembled  = true;
     if (state.oversized) {
       spdlog::warn("[BulkSelections] Catalog exceeds diagnostic budget. Skipping claim review.");
@@ -1127,14 +1133,19 @@ namespace
     FinishSlice(data, start);
   }
 
+  bool ActiveBackup(const State& state, const History& history, const Ids& unlisted)
+  {
+    return !state.settled && (state.clean_preview || state.unresolved > 0) && BatchAllowed(state, history)
+           && MatchesActiveBackup(state.scope, history, state.live, state.persisted, unlisted, state.selective);
+  }
+
   bool ReadOnlyBackup(const CaptureJob& work)
   {
     const auto& state = work.state;
     const auto& data  = *work.sample;
-    return state.clean_preview && data.complete && data.previous && work.result->review_items.empty()
-           && BatchAllowed(state, *data.previous)
-           && MatchesBackup(state.scope, *data.previous, state.live, state.persisted)
-           && SavedList(data.history, state.live, state.scope.client) == ListState::Saved;
+    return !state.settled && data.complete && data.previous
+           && review::OnlyUnlistedReplacements(work.result->review_items, data.unlisted)
+           && ActiveBackup(state, *data.previous, data.unlisted) && ActiveBackup(state, data.history, data.unlisted);
   }
 
   Report Present(CaptureJob& work)
@@ -1149,6 +1160,8 @@ namespace
     report.selected      = state.live.size();
     bool stored          = previous && (!state.settled || !complete || WriteHistory(state.scope, *previous, history));
     report.backup_only   = ReadOnlyBackup(work);
+    if (report.backup_only)
+      report.unlisted = std::move(data.unlisted);
     report.can_copy      = report.backup_only || (state.settled && stored && !state.live.empty());
     report.can_review    = state.settled && stored && complete;
     report.can_choose    = stored && complete && state.selective && observing_edits;
@@ -1166,6 +1179,7 @@ namespace
     report.only_absent = memory.OnlyAbsent(data.absent.size());
     if (report.batch_history) {
       report.absent = std::move(data.absent);
+      report.away_notes = std::move(work.result->away_notes);
       if (ribbon.undo && ribbon.undo->expected == state && ribbon.undo->after == history)
         report.undo = ribbon.undo->receipt;
       else
@@ -1580,12 +1594,17 @@ namespace
       return Observe();
     std::string reason;
     auto        state = Observe(true, nullptr, nullptr, &reason);
-    if (!state || !state->clean_preview || state != ribbon.shown)
+    if (!state || state != ribbon.shown)
       return {};
     auto history = ReadHistory(state->scope);
-    if (!history || !BatchAllowed(*state, *history)
-        || !MatchesBackup(state->scope, *history, state->live, state->persisted))
+    const auto& unlisted = ribbon.menu.Unlisted();
+    if (!history || !ActiveBackup(*state, *history, unlisted))
       return {};
+    for (auto id : unlisted) {
+      auto offer = state->shop->Lookup(id, state->scope.key);
+      if (!offer || offer.value)
+        return {};
+    }
     return state;
   }
 
@@ -1753,12 +1772,9 @@ namespace
   {
     ribbon.menu.SetFindings(std::move(items), ribbon.pick.saved, ribbon.pick.offer, state.scope, [&](const auto& tabs) {
       auto* owner = ribbon.canvas.Get<CanvasController>();
-      if (!unity::Alive(owner))
-        return TabLinks{};
-      auto links = OfferIndicators::Links(owner->gameObject(), state.context, state.scope.key == Factions, tabs);
-      spdlog::info("[BulkSelections] {} review tabs={} linked={}", state.scope.key, tabs.size(),
-                   std::ranges::count_if(links, [](const auto& row) { return row.second.enabled; }));
-      return links;
+      return unity::Alive(owner)
+                 ? OfferIndicators::Titles(owner->gameObject(), state.context, state.scope.key == Factions, tabs)
+                 : TabTitles{};
     });
   }
 
@@ -1832,9 +1848,11 @@ namespace
         opening && ribbon.capture && ribbon.capture->state == *state && ribbon.capture->revision == ribbon.revision;
     const bool ready = matching && ribbon.capture->result->ready.load(std::memory_order_acquire);
     // Read worker-owned data only after the acquire above.
-    const auto* stale = ready && !ribbon.capture->result->failed
-                            ? RecheckReason(*state, ribbon.capture->sample->absent, now - ribbon.capture->started)
-                            : nullptr;
+    const char* stale = nullptr;
+    if (ready && !ribbon.capture->result->failed) {
+      const auto& sample = *ribbon.capture->sample;
+      stale = RecheckReason(*state, state->settled ? sample.absent : sample.unlisted, now - ribbon.capture->started);
+    }
     const bool  reuse = matching && (!ready || (!ribbon.capture->result->failed && !stale));
     if (ribbon.opening) {
       ribbon.opening->capture = !reuse ? "new" : ready ? "cached" : "in_flight";
@@ -2415,7 +2433,10 @@ namespace
         }
         if (report.backup_only) {
           report.overview = true;
-        } else if (!unavailable && why == kSavedSelectionWait && !report.can_choose && report.error.empty()) {
+          if (!report.can_choose)
+            report.status = "Waiting for the game to finish updating.";
+        } else if (!unavailable && !current->settled && report.error.empty()
+                   && (why == kSavedSelectionWait || current->unresolved > 0)) {
           report.preview = DescribeReload(current->live, current->persisted, report.saved);
           report.status  = "Checking saved selections…";
         } else if (!why.empty())
@@ -2460,22 +2481,7 @@ namespace
       spdlog::debug("[BulkSelections] List blocked by message box");
       return Close();
     }
-    if (action == Action::GoToTab) {
-      const auto key = ribbon.menu.Destination();
-      if (!modal || !ribbon.shown || key.empty() || ribbon.shown->shop != Manager::Existing()
-          || CurrentContext(header) != ribbon.shown->context
-          || ribbon.shown->scope != CurrentScope(ribbon.shown->scope.key))
-        return Close();
-      // The native selection can synchronously release the drawer and header.
-      const bool moved = OfferIndicators::Navigate(owner->gameObject(), ribbon.shown->context,
-                                                   ribbon.section == SectionID::Shop_MainFactions, key);
-      spdlog::info("[BulkSelections] Store tab link requested={}", moved);
-      if (header != Header())
-        return;
-      if (moved)
-        return Close();
-      ribbon.menu.Error("This tab is no longer available. Check the store again.");
-    } else if (automatic || action == Action::Open || action == Action::Refresh) {
+    if (automatic || action == Action::Open || action == Action::Refresh) {
       result = nullptr;
       if (!automatic)
         spdlog::info("[BulkSelections] {} Claim Guard", action == Action::Open ? "Opening" : "Refreshing");

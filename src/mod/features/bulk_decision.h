@@ -161,8 +161,10 @@ inline bool CoversSelected(const Record& row, const Item& item, const Scope& sco
 
 inline bool Approved(const Record& row, const Item& item, const Scope& scope, auto checksum)
 {
-  if (!item.Individual() || !ValidApproval(row.automatic) || !row.Remembered(scope.client) || row.review_required
-      || row.confirmed != item.quantity || row.last != item.quantity)
+  // A renamed, more expensive exchange needs its own decision, even if
+  // the old offer had an automatic rule.
+  if (item.renamed_exchange || !item.Individual() || !ValidApproval(row.automatic) || !row.Remembered(scope.client)
+      || row.review_required || row.confirmed != item.quantity || row.last != item.quantity)
     return false;
   // CanChoose separately proves the replacement belongs to this offer.
   if (KeepRule(row.automatic)) {
@@ -249,6 +251,9 @@ inline bool CanChoose(const Item& item, const Scope& scope, const History& histo
   if (old.label != item.label && (from != to || item.replacement || !SameKeptLabel(old, item.label, item.terms, scope)))
     return false;
   // Recheck the old and new terms even for an unconditional Keep.
+  if (item.renamed_exchange
+      && (scope.key != Refinery || !item.upgrade || item.level || !DroppedGrade(old.label, *item.renamed_exchange)))
+    return false;
   if (item.level || item.upgrade) {
     if (!item.replacement || !old.Remembered(scope.client) || old.confirmed != q || old.review_required
         || history.contains(to))

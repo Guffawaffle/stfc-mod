@@ -104,13 +104,16 @@ An order alone does not establish a cooldown. The mod also checks the refreshed 
 Choose your offers in the game's bulk editor. **Confirm** saves your choices for this account and store on this PC.
 You still choose when to claim.
 
-- After a pull or a save, you can still export your list or compare a backup while the store reloads
-  if every selection and quantity matches. If you see separate counts or need to replace your list,
-  switch store tabs to finish loading.
+- After a pull or a save, you can export your active selections or compare a backup as soon as
+  Claim Guard verifies your list. Older offers stay saved on this PC. Replacing a list waits
+  until the game finishes updating.
 - If you already have selections, open **Claim Guard** and choose **Keep My Selections**. **Later** skips
   setup for this store until you restart. Opening a store for the first time won’t save a list for you.
 - A check inside the panel means the saved list matches the game. The number counts offers. An offer set to ×3 counts once.
-- Select the offer heading next to a blue store name to open that tab. This leaves your selections alone.
+- The store name beside each offer tells you where to find it. If an item is full, you may
+  need to use some before you can select the offer again. **Keep for Later** saves the old choice.
+- If an exchange drops its grade from the name and the price rises, review the cost and
+  improved rewards before you decide. Claim Guard won’t accept that change automatically.
 - Open **Claim Guard** or a marked offer to see what changed. **Always Keep** adds the selection back
   and keeps that quantity on future visits, even if the price changes. It only follows a clear match.
 - Some upgrades keep the same offer name. When Claim Guard can match one replacement with a higher
