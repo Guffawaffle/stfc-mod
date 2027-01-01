@@ -2206,6 +2206,43 @@ void FleetAbilityObservations(FleetPlayerData* fleet, FakeClass& effect_class, F
   Require(AbilityTimers::VisitFleet(fleet, read) && seen == 1, "no statuses ignores any stale out value");
 }
 
+void PlayerBuffObservations()
+{
+  namespace binding = hyperthermic_decay_binding;
+  struct List {
+    Il2CppObject header;
+    int32_t      version;
+  };
+  auto& list  = Define("Fixture", "PlayerBuffList", IL2CPP_TYPE_CLASS, &object_class);
+  auto& wrong = Define("Fixture", "UnverifiedBuffList", IL2CPP_TYPE_CLASS, &object_class);
+  AddField(list, "_version", int_class, offsetof(List, version));
+  AddField(wrong, "_version", unsigned_int_class, offsetof(List, version));
+  List  current{{&list.klass}, 0};
+  auto* buffs = reinterpret_cast<binding::BuffList*>(&current);
+  Require(binding::BuffListRevision(buffs) == 0, "revision zero is a real observation");
+  ++current.version;
+  Require(binding::BuffListRevision(buffs) == 1, "list edits are read on each observation");
+  current.header.klass = &wrong.klass;
+  Require(!binding::BuffListRevision(buffs), "a wrong revision type disables reuse");
+
+  auto&               manager = Define("Digit.Prime.Buffs", "BuffsManager", IL2CPP_TYPE_CLASS, &object_class);
+  auto&               data    = Define("Digit.PrimeServer.Models", "BuffData", IL2CPP_TYPE_CLASS, &object_class);
+  static Il2CppObject value{&data.klass};
+  AddMethod(manager, "TryGetActiveUserBuff",
+            reinterpret_cast<void*>(+[](Il2CppObject*, int64_t id, Il2CppObject** out, const MethodInfo*) {
+              Require(out && !*out, "direct buff comparison starts with an empty reference");
+              *out = id == 0 ? nullptr : &value;
+              return id != 1;
+            }),
+            T(bool_class), {T(long_class), Ref(data)});
+  Il2CppObject obj{&manager.klass};
+  auto*        instance = reinterpret_cast<binding::Manager*>(&obj);
+  auto         hit      = instance->TryUserBuff(3592496735);
+  auto         miss     = instance->TryUserBuff(1);
+  Require(hit && hit.value == &value && miss && !miss.value && !instance->TryUserBuff(0),
+          "direct lookup distinguishes a buff, stale out-reference on miss and broken success");
+}
+
 void MirrorTimerBindingObservations(std::string_view mode)
 {
   auto& effect_class = Define("Digit.PrimeServer.Models", "StatusEffect", IL2CPP_TYPE_CLASS, &object_class);
@@ -3323,6 +3360,7 @@ try {
   SettingsValuesBindingObservations();
   OfficerPresetNativeObservations();
   MirrorTimerBindingObservations("mirror-bindings-valid");
+  PlayerBuffObservations();
   std::cout << "IL2CPP binding tests passed\n";
 } catch (const std::exception& error) {
   std::cerr << "IL2CPP binding fixture failed: " << error.what() << '\n';

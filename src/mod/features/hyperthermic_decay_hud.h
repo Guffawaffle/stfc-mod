@@ -51,7 +51,7 @@ public:
   }
 
   struct AbilityResult {
-    size_t shown{}, from_panel{}, missing{};
+    size_t shown{}, from_panel{}, missing{}, created{};
   };
 
   AbilityResult ShowAbilities(const std::vector<Ability>& items, hyperthermic_decay_binding::AbilityTimers* panel)
@@ -82,7 +82,7 @@ public:
         continue;
       }
       if (icon.Show(host_.Get<unity::Transform>(), source, item, font, layout, pin_.BuffRight(),
-                    pin_.bottom - 4 * pin_.scale, pin_.scale))
+                    pin_.bottom - 4 * pin_.scale, pin_.scale, result.created))
         ++result.shown;
     }
     if (ability_height_ != layout.Height()) {
@@ -92,7 +92,11 @@ public:
     return result;
   }
 
-  bool Show(const system_buffs::Display& rows, const BuffRoots& sources)
+  struct WidgetWork {
+    size_t created{}, rebound{};
+  };
+
+  bool Show(const system_buffs::Display& rows, const BuffRoots& sources, WidgetWork& work)
   {
     std::vector<bool>                      wanted(rows.entries.size());
     size_t                                 count = 0;
@@ -145,6 +149,7 @@ public:
           Hide();
           return false;
         }
+        ++work.created;
         layout_changed = true;
       }
       const auto& observation = *rows.entries[index];
@@ -158,6 +163,7 @@ public:
           Hide();
           return false;
         }
+        ++work.rebound;
         rebound = true;
       }
       if (font && !dot.Decorate(font, index, observation, dot_width_, rebound)) {

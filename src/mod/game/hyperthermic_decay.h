@@ -416,6 +416,19 @@ struct Service : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Services", "BuffService">;
 };
 
+// Only a qualified List<T> revision can establish that an index is reusable.
+// Missing metadata falls back to enumeration on every sample.
+inline std::optional<int32_t> BuffListRevision(BuffList* list)
+{
+  auto* field = il2cpp::detail::Lookup<BuffList>(*list, [](Il2CppClass* klass) {
+    auto* candidate = il2cpp::detail::ResolveField(klass, "_version", il2cpp::detail::SlotOf<int32_t>(), false);
+    return candidate && il2cpp::detail::ExactScalarMatches(candidate->type, IL2CPP_TYPE_I4) ? candidate : nullptr;
+  });
+  if (!field)
+    return std::nullopt;
+  return il2cpp::detail::ReadField<int32_t>(field, list);
+}
+
 struct Manager : unity::Behaviour {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Buffs", "BuffsManager">;
 
@@ -450,6 +463,16 @@ struct Manager : unity::Behaviour {
     if (!list || !list.value || !IsManagedListOf<BuffData>(*list.value))
       return {};
     return il2cpp::GcHandle::Strong(list.value);
+  }
+
+  // Diagnostic comparison only. A failed lookup must never become an observed removal.
+  il2cpp::CallResult<BuffData*> TryUserBuff(int64_t id)
+  {
+    BuffData*  value = nullptr;
+    const auto found = TryCall<"TryGetActiveUserBuff", bool(int64_t, BuffData*&)>(id, value);
+    if (!found || (found.value && !value))
+      return {};
+    return {true, found.value ? value : nullptr};
   }
 
   // The three known Actian effects are controlled independently of Manage Ship.

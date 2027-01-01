@@ -72,7 +72,7 @@ public:
   }
 
   bool Show(unity::Transform* host, unity::GameObject* prefab, const Ability& item, il2cpp::Object* font,
-            system_buffs::AbilityLayout& layout, float right, float top, float scale)
+            system_buffs::AbilityLayout& layout, float right, float top, float scale, size_t& created)
   {
     auto* effect = item.effect.Get<StatusEffect>();
     if (!effect) {
@@ -88,6 +88,7 @@ public:
         Clear();
         return false;
       }
+      ++created;
       view = view_.Get<View>();
     }
     auto* mount  = rect_.Get<unity::RectTransform>();

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <format>
@@ -41,6 +42,49 @@ constexpr std::optional<size_t> MantisSlot(int64_t id)
       return kAmplifiers + i;
   return std::nullopt;
 }
+
+// Cache positions only. BuffData can refresh in place, and the selected
+// Mantis may change without an edit to the player's list.
+struct PlayerBuffIndex {
+  using Clock = std::chrono::steady_clock;
+  struct Match {
+    int32_t index;
+    int64_t id;
+  };
+  std::vector<Match>     matches;
+  std::optional<int32_t> version;
+  int32_t                size{};
+  Clock::time_point      refresh{};
+
+  void Invalidate()
+  {
+    matches.clear();
+    version.reset();
+  }
+
+  bool Current(bool sameList, std::optional<int32_t> revision, int32_t count, Clock::time_point now) const
+  { return sameList && revision && version == revision && size == count && now < refresh; }
+
+  bool Rebuild(std::optional<int32_t> revision, int32_t count, Clock::time_point now, auto readId)
+  {
+    Invalidate();
+    if (count < 0)
+      return false;
+    for (int32_t i = 0; i < count; ++i) {
+      const auto id = readId(i);
+      if (!id) {
+        Invalidate();
+        return false;
+      }
+      if (MantisSlot(*id) || hyperthermic_decay::FindBuff(*id))
+        matches.push_back({i, *id});
+    }
+    size    = count;
+    version = revision;
+    refresh = now + std::chrono::seconds(5);
+    return true;
+  }
+};
 
 // Keep the fleet comparison lazy. It calls game code and only applies to Actian effects.
 inline std::optional<size_t> Slot(int64_t id, bool amplifiers, auto appliesToMantis)

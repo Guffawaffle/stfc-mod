@@ -224,6 +224,38 @@ void HyperthermicDecay()
         "Removing all observed amplifiers is a native-state change rather than another countdown tick");
 }
 
+void PlayerBuffLookup()
+{
+  using namespace std::chrono_literals;
+  using Index = system_buffs::PlayerBuffIndex;
+  Index                  index;
+  const auto             now = Index::Clock::time_point{};
+  std::array<int64_t, 5> ids{777, 203039085, 3592496735, 778, 203039085};
+  int                    calls = 0;
+  const auto             read  = [&](int i) {
+    ++calls;
+    return std::optional{ids[i]};
+  };
+  Check(!index.Current(true, 0, 5, now) && index.Rebuild(0, 5, now, read) && index.matches.size() == 3
+            && index.matches[0].index == 1 && index.matches[1].id == 3592496735 && index.matches[2].index == 4
+            && index.matches[2].id == index.matches[0].id,
+        "cache only relevant positions, preserving duplicate order and Mantis candidates before ship selection");
+  Check(index.Current(true, 0, 5, now + 1s) && calls == 5 && !index.Current(true, 0, 5, now + 5s)
+            && !index.Current(false, 0, 5, now) && !index.Current(true, 1, 5, now) && !index.Current(true, 0, 6, now)
+            && !index.Current(true, std::nullopt, 5, now),
+        "player index expires and never follows another list, revision or size");
+  ids[1] = 778;
+  Check(index.Rebuild(1, 5, now, read) && index.matches.size() == 2 && index.matches[0].index == 2,
+        "a same-size replacement drops the previous match");
+  Check(!index.Rebuild(2, 5, now, [&](int i) { return i == 3 ? std::nullopt : read(i); }) && index.matches.empty()
+            && !index.Current(true, 2, 5, now),
+        "failed list observation cannot cache a partial set");
+  Check(index.Rebuild({}, 5, now, read) && index.matches.size() == 2 && !index.Current(true, {}, 5, now),
+        "a list with no trustworthy revision still enumerates normally");
+  Check(index.Rebuild(3, 0, now, read) && index.matches.empty() && index.Current(true, 3, 0, now),
+        "a known empty player list is reusable until invalidation");
+}
+
 void MantisBuffs()
 {
   using namespace system_buffs;
@@ -4572,6 +4604,7 @@ int main()
   MouseNavigationGestures();
   ShipHints();
   HyperthermicDecay();
+  PlayerBuffLookup();
   MantisBuffs();
   ChatStartupOptions();
   StringHelpers();
