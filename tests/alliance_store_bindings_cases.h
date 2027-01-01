@@ -9,6 +9,7 @@
 
 // Unity's store-search fields are outside this fixture, which exercises the shared native regeneration hook.
 void StoreSearchRegenerated(ShopListScrollerViewController*) {}
+void BulkOfferBinding(BundleDataWidget*, bool) {}
 
 namespace
 {

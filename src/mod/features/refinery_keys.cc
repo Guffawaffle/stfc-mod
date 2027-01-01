@@ -6,12 +6,8 @@
 
 namespace refinery_keys
 {
-struct Sidebar : unity::Behaviour {
-  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Shop", "ShopCategoryViewController">;
-};
-struct Element : unity::Behaviour {
-  using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Client.UI", "SelectableDisplayElement">;
-};
+using Sidebar = shop_choices::CategorySidebar;
+using Element = shop_choices::CategoryRow;
 bool Ready(unity::Button* button)
 { return unity::ActiveAndEnabled(button) && button->IsInteractable() && button->gameObject()->activeInHierarchy(); }
 

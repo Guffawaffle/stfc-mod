@@ -1292,13 +1292,13 @@ void RegisterConfigSettings(PageCatalog& catalog)
           "Hide an event from the HUD after you claim its final reward. It stays checked for the next round.", {},
           UnavailableReason::Retry, tracker_off);
   constexpr auto bulk_page = "community_mod.claims.bulk";
-  catalog.AddPage(bulk_page, "Bulk Claim backups", "community_mod.claims");
+  catalog.AddPage(bulk_page, "Claim Guard", "community_mod.claims");
   for (bool faction : {false, true}) {
     for (bool history : {true, false}) {
       auto row = Keep<ActionSetting>();
       row->identity =
           std::string("bulk_claim.") + (faction ? "faction." : "refinery.") + (history ? "history" : "backup");
-      row->label = std::string(faction ? "Faction " : "Refinery ") + (history ? "selection history" : "local backup");
+      row->label = std::string(faction ? "Faction " : "Refinery ") + (history ? "saved selections" : "older local backup");
       row->read  = [label = row->label](size_t) {
         return ActionSetting::Presentation{label, "Clear...", "This account and profile", NativePreviewAvailable()};
       };

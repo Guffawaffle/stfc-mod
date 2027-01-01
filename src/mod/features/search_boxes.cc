@@ -16,7 +16,6 @@
 
 #include "config.h"
 #include "features/checkbox.h"
-#include "features/claim_search.h"
 #include "features/event_store_search.h"
 #include "features/features.h"
 #include "features/idle_search.h"
@@ -431,17 +430,6 @@ unity::Image* AddHideMaxImage(unity::RectTransform* parent, std::string_view nam
 }
 
 } // namespace
-
-unity::TMP_InputField* CreateClaimSearch(unity::RectTransform* parent, il2cpp::Object* font)
-{
-  const char* failure = nullptr;
-  auto*       box     = CreateSearchBox(parent, failure, SearchBoxStyle::EventStore, font);
-  if (box) {
-    box->SetRichText(false);
-    box->TryCall<"set_characterLimit", void(int32_t)>(96);
-  }
-  return box;
-}
 
 // Builds a checkbox under `parent`, out of any layout: a square box with a checkmark, and `label` in `font`, sized for
 // `height`. Clicking either toggles it. The caller places it. Null on failure, with `failure` saying why.
