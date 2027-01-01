@@ -40,7 +40,7 @@ inline std::optional<Choices> Pending(const Choices& live, const Choices& saved,
 
 // Call only for the current store's clean main binding. Readback also
 // verifies the exact requested result, never just its size.
-// PendingOnly is evidence for an explicit native deselection. It never
+// PendingOnly is evidence for a clean native Confirm. It never
 // authorizes a mod edit, even when the preferences also look empty.
 enum class Access { Blocked, PendingOnly, Individual, Complete };
 
@@ -93,8 +93,8 @@ inline bool ConfirmNative(History& rows, const Choices& before, const Choices& e
       || !KnownPending(pending, before, rows, client))
     return false;
   if (access == Access::PendingOnly) {
-    if (removed.empty())
-      return false;
+    // Confirm can repeat after the last removal. Every prior ID must
+    // still be accounted for, even if the editor made no changes.
     for (const auto& [id, q] : before)
       if (!removed.contains(id) && !pending.contains(id))
         return false;
@@ -272,6 +272,18 @@ inline bool Approved(const Record& row, const Item& item, const Scope& scope, au
          && CompatibleTerms(item.prior_terms, item.terms, item.quantity);
 }
 
+// Either member can gain a faction suffix or advance a level while its
+// counterpart is absent. This comparison can only veto an automatic move.
+inline bool SameOfferFamily(const Label& a, const Label& b)
+{
+  if (LevelCategory(a.category) != LevelCategory(b.category))
+    return false;
+  if (a.name == b.name)
+    return true;
+  const auto left = ParseLevel(a.name), right = ParseLevel(b.name);
+  return !left.name.empty() && left.name == right.name && left.research_max == right.research_max;
+}
+
 // The original in an approved pair may still have its old price or terms
 // restriction. Keep that restriction, but never use it to replace the pair
 // with an unreviewed third ID. A verified return goes through CanRotate.
@@ -282,7 +294,8 @@ inline bool Approved(const History& history, const Item& item, const Scope& scop
     return false;
   if (item.replacement) {
     for (const auto& [id, row] : history)
-      if (id != item.id && row.label == old->second.label && row.confirmed
+      if (id != item.id && row.confirmed && row.automatic.starts_with('p')
+          && SameOfferFamily(row.label, old->second.label)
           && row.automatic == VersionApproval(id, row.confirmed, checksum))
         return false;
   }

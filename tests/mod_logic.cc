@@ -3720,6 +3720,25 @@ static void ClaimRecovery()
                   && !review::Select(third, Automatic, scope, restored->history, live, live, checksum)
                   && review::Select(third, Once, scope, restored->history, live, live, checksum),
               "after A to B to A even an otherwise compatible C needs the player's own decision");
+        if (rule == "always") {
+          const Scope refinery{"main", "A", std::string(Refinery)};
+          auto        drift           = restored->history;
+          drift.at(10).label.category = drift.at(20).label.category = "refining nx01 resources";
+          drift.at(10).label.name = drift.at(20).label.name = "Charts - Tier 1";
+          third.label                                       = drift.at(10).label;
+          third.terms["requires"] = Json::array({Json{{"type", "faction_standing"}, {"id", "123"}}});
+          third.prior_terms       = third.terms;
+          third.label.category += " #123";
+          for (auto name : {"Charts - Tier 1", "Charts - Tier 2"}) {
+            third.label.name = name;
+            review::ObserveLabel(drift.at(10), third.label, third.terms, refinery, checksum);
+            Check(drift.at(10).label == third.label && drift.at(10).automatic == rule
+                      && review::CanChoose(third, refinery, drift, live, live)
+                      && !review::Select(third, Automatic, refinery, drift, live, live, checksum)
+                      && review::Select(third, Once, refinery, drift, live, live, checksum),
+                  "a suffix or tier loaded on A alone cannot give a third ID the pair's permission");
+          }
+        }
         if (rule != "always") {
           auto raised                                      = swap;
           raised.terms["prices"][0]["cost"][0]["amount64"] = 2500;
@@ -3955,6 +3974,9 @@ static void ClaimRecovery()
                   && !disk->at(40).present && disk->at(40).confirmed == 3 && disk->at(20) == rows.at(20)
                   && disk->at(20).automatic == "always",
               "the removed choice stays forgotten while pending and absent rules survive restart");
+        Check(disk && review::ConfirmNative(*disk, prefs, {}, {}, prefs, {}, scope.client, waiting, access)
+                  && disk->at(10).removed && disk->at(20).automatic == "always" && disk->at(40).automatic == "always",
+              "repeating a clean Confirm with only known pending entries preserves every unrelated grant");
         rows = history;
         Check(!review::ConfirmNative(rows, last, selected, {}, prefs, {}, scope.client, waiting, access)
                   && !review::ConfirmNative(rows, before, selected, {}, prefs, {10}, scope.client, waiting, access)
