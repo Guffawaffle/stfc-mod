@@ -2540,6 +2540,29 @@ static void ClaimMemory()
         "a quantity applied during the native confirm replaces the previous choice");
   Compare(rows, after, changed, Change::First);
   Check(rows.at(168).confirmed == 1, "observations cannot replace a confirmed quantity");
+  {
+    auto missing = after;
+    missing.erase(168);
+    auto history = rows;
+    Compare(history, missing, after, Change::First);
+    review::Items unresolved;
+    review::AddUnresolved(unresolved, history, version, missing, after);
+    review::AddUnresolved(unresolved, history, "another-client", missing, missing);
+    Check(!unresolved.contains(168), "a persisted choice or other client cannot authorize forgetting a conflict");
+    review::AddUnresolved(unresolved, history, version, missing, missing);
+    const auto& item   = unresolved.at(168);
+    auto        stale  = history;
+    stale.at(168).last = 3;
+    Check(item.forget_only && item.quantity == 1 && item.conflicting_quantity == 5 && !item.Individual()
+              && !review::VerifiedMissing(item) && review::Indicators::From(unresolved, true).offers.contains(168)
+              && !review::ForgetUnresolved(stale, item, version, missing, missing)
+              && !review::ForgetUnresolved(history, item, version, after, missing)
+              && !review::ForgetUnresolved(history, item, version, missing, after)
+              && !review::ForgetUnresolved(history, item, "another-client", missing, missing)
+              && review::ForgetUnresolved(history, item, version, missing, missing) && history.at(168).removed
+              && !history.at(168).confirmed && !review::ForgetUnresolved(history, item, version, missing, missing),
+          "a vanished choice with conflicting quantities can only be forgotten locally and once");
+  }
   Compare(rows, after, after, Change::Confirmed, {134});
   Check(rows.at(134).removed && !rows.at(134).confirmed && CountMemory(rows, after, version).missing == 31,
         "leave off clears remembered choice without losing other pending choices");
@@ -2775,13 +2798,13 @@ static void ClaimMirror()
     Check(interrupted.has_value(), "interrupted import retains its guard on disk");
     if (interrupted) {
       Compare(*interrupted, source.entries, {}, Change::First);
-      review::AddInterrupted(notices, *interrupted, source.entries);
-      Check(notices.size() == 1 && notices.contains(1) && notices.at(1).interrupted && !notices.at(1).Individual()
+      review::AddUnresolved(notices, *interrupted, scope.client, source.entries, source.entries);
+      Check(notices.size() == 1 && notices.contains(1) && notices.at(1).forget_only && !notices.at(1).Individual()
                 && !review::VerifiedMissing(notices.at(1)) && review::Indicators::From(notices, true).count == 1
-                && !review::ForgetInterrupted(*interrupted, notices.at(1), live)
-                && review::ForgetInterrupted(*interrupted, notices.at(1), source.entries) && interrupted->at(1).removed
-                && !interrupted->at(1).confirmed
-                && !review::ForgetInterrupted(*interrupted, notices.at(1), source.entries)
+                && !review::ForgetUnresolved(*interrupted, notices.at(1), scope.client, live, live)
+                && review::ForgetUnresolved(*interrupted, notices.at(1), scope.client, source.entries, source.entries)
+                && interrupted->at(1).removed && !interrupted->at(1).confirmed
+                && !review::ForgetUnresolved(*interrupted, notices.at(1), scope.client, source.entries, source.entries)
                 && !NeedsReview(*interrupted, source.entries) && interrupted->at(2).review_required,
             "only a still-missing interrupted edit may be forgotten, and only once");
     }
@@ -2853,6 +2876,17 @@ static void ClaimRecovery()
                 && review::ForgetUnavailable(next, {"a", "A", "FactionSelection"}, item, {{11, 2}})
                 && next.at(10).removed && next.at(11).Remembered("A"),
             "an unsupported quantity or bulk offer can be forgotten individually without touching a live choice");
+      auto conflict                         = blocked;
+      conflict["tracked"]["10"]["quantity"] = 5;
+      auto dropped                          = history;
+      Compare(dropped, {{10, 5}}, {}, Change::First);
+      Compare(dropped, {}, {}, Change::First);
+      auto notices = review::Assess(conflict, {}, {});
+      Check(notices.empty(), "a passive quantity cannot become a restore candidate");
+      review::AddUnresolved(notices, dropped, "A", {}, {});
+      Check(notices.at(10).quantity == 2 && notices.at(10).forget_only
+                && review::ForgetUnresolved(dropped, notices.at(10), "A", {}, {}),
+            "a withdrawn offer with conflicting quantities still has a local forget action");
       auto incomplete                                  = blocked;
       incomplete["at_ms"]                              = 1;
       incomplete["progress"]                           = Json::object();
@@ -3077,7 +3111,7 @@ static void ClaimRecovery()
     Check(!review::Decide(remembered, {{10, Restore}}, history, {}), "stale confirmation cannot restore");
     doc["tracked"]["10"]["confirmed"] = 1;
     doc["offers"]["10"]["backup"]     = 2;
-    Check(!review::Assess(doc, {}, {}).at(10).recoverable,
+    Check(!review::Assess(doc, {}, {}).contains(10),
           "an older backup cannot override a different confirmed amount");
   }
   auto original                   = now;

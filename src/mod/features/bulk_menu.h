@@ -650,7 +650,7 @@ class Menu : public DropdownMenu
             || !Text(rect, Category(item->Target().category), 494, 2, 148, 30, 17, Align::Right, edge)
             || !Text(rect, item->warning, 12, 34, 630, 30, 19, Align::Left, kDialogWarningColor)
             || !Text(rect, item->guidance, 12, 83, 494, 44, 18, Align::Left)
-            || !Add(rect, item->interrupted ? Action::Remove : Action::Later, item->interrupted ? "Forget" : "Later",
+            || !Add(rect, item->forget_only ? Action::Remove : Action::Later, item->forget_only ? "Forget" : "Later",
                     522, 86, 120, true, item->id))
           return false;
       } else if (!ComparisonRow(rect, *item))
@@ -970,7 +970,7 @@ public:
   {
     const auto& items = report_.review_items;
     auto        it    = items.find(notice_id_);
-    if (removing && report_.can_review && it != items.end() && it->second.interrupted)
+    if (removing && report_.can_review && it != items.end() && it->second.forget_only)
       return &it->second;
     return it != items.end() && review::CanRespond(it->second, report_.can_review) ? &it->second : nullptr;
   }

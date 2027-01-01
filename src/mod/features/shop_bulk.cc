@@ -1885,14 +1885,14 @@ namespace
   {
     const auto* item  = ribbon.menu.Notice(true);
     auto        state = Observe();
-    if (!item || !state || state != ribbon.shown || (!item->interrupted && !review::Without(*item, state->live)))
+    if (!item || !state || state != ribbon.shown || (!item->forget_only && !review::Without(*item, state->live)))
       return false;
     auto history = ReadHistory(state->scope);
     if (!history || !history->contains(item->id))
       return false;
-    if (item->interrupted) {
+    if (item->forget_only) {
       auto next = *history;
-      if (!review::ForgetInterrupted(next, *item, state->live))
+      if (!review::ForgetUnresolved(next, *item, state->scope.client, state->live, state->persisted))
         return false;
       const auto message = fmt::format("{}  ×{}  ·  Offer {}\n\nClaim Guard will stop watching for this choice.",
                                        item->label.name, item->quantity, item->id);
@@ -2164,7 +2164,7 @@ namespace
           spdlog::warn("[BulkSelections] {} could not update saved-for-later list", state.scope.key);
       }
     }
-    review::AddInterrupted(work.result->review_items, data.history, state.live);
+    review::AddUnresolved(work.result->review_items, data.history, state.scope.client, state.live, state.persisted);
     std::erase_if(work.result->review_items, [&](const auto& entry) {
       auto prior = data.history.find(entry.first);
       return prior != data.history.end() && review::CoversSelected(prior->second, entry.second, state.scope, Checksum);

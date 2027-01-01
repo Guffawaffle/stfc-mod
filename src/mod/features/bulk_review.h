@@ -46,7 +46,8 @@ struct Item {
   std::string               guidance; // Informational discrepancies have no direct write path.
   bool                       changed_offer{};
   bool                       same_terms{};
-  bool                       interrupted{};
+  bool                       forget_only{};
+  uint32_t                   conflicting_quantity{};
   bool                       unavailable{}; // Only in the open list, never a tile, alert or recovery candidate.
   bool                       unsupported{}; // The store withdrew bulk selection or the chosen quantity.
   bool                       namesake{};
@@ -125,28 +126,47 @@ inline bool ForgetUnavailable(History& history, const Scope& scope, const Item& 
   return true;
 }
 
-// A save may have removed this choice before its history was finalized.
-// Never replay it blindly, even if an older snapshot is available.
-inline void AddInterrupted(Items& items, const History& history, const Choices& live)
+// After a passive quantity change neither amount is safe to replay. Only
+// offer to forget local intent when both game lists have lost the choice.
+inline bool QuantityConflict(int64_t id, const Record& row, std::string_view client, const Choices& live,
+                             const Choices& persisted)
+{
+  return !row.present && !row.review_required && row.Remembered(client) && row.last && row.last != row.confirmed
+         && !live.contains(id) && !persisted.contains(id);
+}
+
+inline void AddUnresolved(Items& items, const History& history, std::string_view client, const Choices& live,
+                          const Choices& persisted)
 {
   for (const auto& [id, row] : history) {
-    if (!Interrupted(id, row, live))
+    const bool conflict = QuantityConflict(id, row, client, live, persisted);
+    if (!conflict && !Interrupted(id, row, live))
       continue;
-    Item item{id, row.label, row.last};
-    item.interrupted = true;
-    item.warning     = fmt::format("Missing ×{}  ·  The last save was interrupted.", row.last);
+    Item item{id, row.label, conflict ? row.confirmed : row.last};
+    item.forget_only = true;
+    if (conflict) {
+      item.conflicting_quantity = row.last;
+      item.warning              = fmt::format("You saved ×{}. The game last showed ×{}.", row.confirmed, row.last);
+    } else
+      item.warning = fmt::format("Missing ×{}  ·  The last save was interrupted.", row.last);
     item.guidance    = "Select it again in the game or forget this choice.";
     items.insert_or_assign(id, std::move(item));
   }
 }
 
-inline bool ForgetInterrupted(History& history, const Item& item, const Choices& live)
+inline bool ForgetUnresolved(History& history, const Item& item, std::string_view client, const Choices& live,
+                             const Choices& persisted)
 {
   auto it = history.find(item.id);
-  if (!item.interrupted || it == history.end() || !Interrupted(item.id, it->second, live)
-      || it->second.last != item.quantity || it->second.label != item.label)
+  if (!item.forget_only || it == history.end() || it->second.label != item.label)
     return false;
   auto& row = it->second;
+  if (item.conflicting_quantity) {
+    if (!QuantityConflict(item.id, row, client, live, persisted) || row.last != item.conflicting_quantity
+        || row.confirmed != item.quantity)
+      return false;
+  } else if (!Interrupted(item.id, row, live) || row.last != item.quantity)
+    return false;
   row.ForgetChoice();
   row.acknowledged.clear();
   row.review_required = row.present = false;
@@ -216,7 +236,7 @@ struct Indicators {
   {
     if (item.unavailable)
       return false;
-    if (item.interrupted)
+    if (item.forget_only)
       return canChoose && id > 0 && item.id == id;
     if (item.id != id || Tile(item) <= 0 || NameKey(item.Target().category).empty())
       return false;
@@ -900,6 +920,8 @@ inline Items Assess(Json& doc, const Json& prior, const Json& matches)
     }
     if (off && (saved || live))
       continue; // A returned selection belongs in Changes.
+    if (!off && !saved && !live && t.contains("confirmed") && t.at("confirmed") != q)
+      continue; // AddUnresolved uses the saved quantity and never offers a restore.
     uint32_t verified = saved;
     if (!verified && known)
       verified = PreviousQuantity(prior, key);
