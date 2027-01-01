@@ -1653,6 +1653,8 @@ namespace
 
   void Forget()
   {
+    receipts::Active().clear();
+    cooldowns::Queue().clear();
     ribbon  = {};
   }
 
@@ -2551,6 +2553,14 @@ namespace
   void Frame()
   {
     receipts::game_thread = true;
+    if (!cooldowns::Queue().empty() && !ModSessionSuspended()) {
+      try {
+        cooldowns::Tick(CurrentScope);
+      } catch (...) {
+        cooldowns::Queue().clear();
+        spdlog::warn("[PullCooldown] Unable to read refreshed offers");
+      }
+    }
     if (!ribbon.header)
       return;
     auto* header = Header();

@@ -1,4 +1,5 @@
 #pragma once
+#include "features/bulk_cooldowns.h"
 #include "features/bulk_probe.h"
 #include "features/bulk_trace.h"
 #include "frame.h"
@@ -21,10 +22,8 @@ namespace bulk_copy::receipts
 using probe::Json;
 using probe::Object;
 using namespace shop_choices;
-struct Key {
-  using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Content", "ShopClaimKey">;
-  int64_t value;
-};
+using Container =
+    il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Content", "ShopClaimsDataContainer">;
 struct Claim : Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimePlatform.Content", "ShopClaimData">;
 };
@@ -34,6 +33,7 @@ struct Receipt {
   il2cpp::GcHandle claim;
   Scope            scope;
   Json             request;
+  cooldowns::Capture timers;
 };
 inline thread_local bool game_thread{};
 // Bounded weak identities, never claim/order IDs or request bodies.
@@ -79,6 +79,22 @@ inline Json Orders(Claim* claim)
   });
 }
 
+// Read only order identity and creation time before the separate, budgeted
+// deep reward probe. A truncated reward tree must not hide a complete receipt.
+inline Json OrderTimes(Claim* claim)
+{
+  probe::ReadLimit budget(1024, std::chrono::steady_clock::now() + std::chrono::milliseconds(2));
+  auto             rows = probe::List<"get_Orders">(claim, [](Object* order) -> Json {
+    auto created = cooldowns::Timestamp<"get_Created">(order);
+    return {{"created_ms", created.value_or(0)},
+            {"items", probe::List<"get_OrderItems">(order, [](Object* item) -> Json {
+               return {{"bundle", probe::Value<"get_BundleId", uint32_t>(item)},
+                       {"version", probe::Value<"get_BundleVersion", uint32_t>(item)}};
+             })}};
+  });
+  return budget.truncated ? Json(nullptr) : std::move(rows);
+}
+
 inline void Start(Claim* claim)
 {
   if (!game_thread || ModSessionSuspended() || !claim)
@@ -92,6 +108,10 @@ inline void Start(Claim* claim)
   auto scope = CurrentScope(std::string(section == SectionID::Shop_MainFactions ? Factions : bulk_copy::Refinery));
   if (!scope.Valid())
     return;
+  const bool         record  = Config::Get().ui.show_refinery_pulls;
+  const auto         started = trace::Time();
+  const auto         until   = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
+  cooldowns::Capture timers;
   bool valid = true;
   auto items = probe::List<"get_ClaimItems">(claim, [&](Object* item) -> Json {
     auto bundle   = item->TryCall<"get_Bundle", Bundle*()>();
@@ -106,11 +126,27 @@ inline void Start(Claim* claim)
       valid = false;
       return nullptr;
     }
+    if (record) {
+      // A second purchase supersedes an unresolved timer for the same offer.
+      std::erase_if(cooldowns::Queue(), [&](const auto& entry) {
+        return entry.second.scope == scope && entry.second.purchase.id == id.value;
+      });
+      if (std::chrono::steady_clock::now() < until)
+        timers.Before(bundle.value, id.value, quantity.value, started);
+      else
+        ++timers.unknown;
+    }
     return {{"bundle", id.value}, {"quantity", quantity.value}};
   });
   if (!valid || !items.is_array() || items.empty()
-      || std::ranges::any_of(items, [](const Json& v) { return v.is_null(); }))
+      || std::ranges::any_of(items, [](const Json& v) { return v.is_null(); })) {
+    if (record)
+      spdlog::info("[PullCooldown] {} skipped=unreadable_request", scope.key);
     return;
+  }
+  if (record)
+    spdlog::info("[PullCooldown] {} requested={} candidates={} other={} unknown={}", scope.key, items.size(),
+                 timers.candidates.size(), timers.other, timers.unknown);
   auto costs  = probe::List<"get_ResourceCosts">(claim, [](Object* entry) -> Json {
     return probe::Child<"get_Cost">(entry, [](Object* resource) -> Json {
       return {{"resource", probe::Value<"get_ID", int64_t>(resource)},
@@ -124,10 +160,10 @@ inline void Start(Claim* claim)
   std::erase_if(active, [&](const auto& r) { return !r.claim.Get() || r.claim.Get() == claim; });
   if (active.size() >= 64)
     active.erase(active.begin());
-  active.push_back(
-      {std::move(handle),
-       std::move(scope),
-       {{"started_ms", trace::Time()}, {"items", std::move(items)}, {"requested_costs", std::move(costs)}}});
+  active.push_back({std::move(handle),
+                    std::move(scope),
+                    {{"started_ms", started}, {"items", std::move(items)}, {"requested_costs", std::move(costs)}},
+                    std::move(timers)});
 }
 inline void ObserveResult(Claim* claim, bool finished)
 {
@@ -148,6 +184,14 @@ inline void ObserveResult(Claim* claim, bool finished)
   doc["request_state"]     = state;
   doc["acquisition_state"] = grant;
   doc["rewarded_orders"]   = probe::Value<"get_RewardedOrderCount", int32_t>(claim);
+  if (finished && !it->timers.candidates.empty() && Config::Get().ui.show_refinery_pulls) {
+    if (cooldowns::Settled(state, grant)) {
+      const auto settled = trace::Time();
+      it->timers.Finish(it->scope, it->request, OrderTimes(claim), settled);
+    } else
+      spdlog::info("[PullCooldown] {} skipped=unsettled request={} acquisition={}", it->scope.key, state.dump(),
+                   grant.dump());
+  }
   // Preserve the early request outcome, but collect the nested grants once
   // at settlement, when both the order and acquisition state are final.
   if (finished && state == int(Request::Succeeded)) {
@@ -164,13 +208,16 @@ inline void ObserveResult(Claim* claim, bool finished)
   if (finished)
     active.erase(it);
 }
-inline void Begin(auto original, Claim* claim, Key key)
+inline bool ShopClaimsDataContainer_TryCreateClaim_Hook(auto original, Object* _this, Claim* claim)
 {
-  original(claim, key);
+  const bool accepted = original(_this, claim);
   try {
-    Start(claim);
+    if (accepted)
+      Start(claim);
   } catch (...) {
+    spdlog::warn("[PullCooldown] Claim observation failed");
   }
+  return accepted;
 }
 inline void Complete(auto original, Claim* claim, Request state)
 {
@@ -193,7 +240,10 @@ inline bool Finish(auto original, Object* service, Claim* claim)
 inline bool Install()
 {
   il2cpp::HookSet hooks("ClaimReceipts");
-  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(Claim::Class::Method<void(Key)>("Initialise")), Begin);
+  // The shared registration runs before either purchase path submits. Small
+  // property setters such as Initialise may be inlined by the client.
+  IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(Container::Method<bool(Claim*)>("TryCreateClaim")),
+                  ShopClaimsDataContainer_TryCreateClaim_Hook);
   IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(Claim::Class::Method<void(Request)>("MarkRequestCompleted")), Complete);
   IL2CPP_STAGE_AT(hooks, il2cpp::CheckedEntry(Service::Method<bool(Claim*)>("TryFinishClaim")), Finish);
   return hooks.Commit();

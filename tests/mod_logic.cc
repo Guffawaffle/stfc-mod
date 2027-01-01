@@ -17,6 +17,7 @@
 #include "features/notification_audio.h"
 #include "features/officer_preview_state.h"
 #include "features/private_message_audio.h"
+#include "features/pull_cooldowns.h"
 #include "features/refinery_pulls.h"
 #include "features/ship_shortcut_hint.h"
 #include "features/store_input.h"
@@ -2210,6 +2211,55 @@ void EventStoreOfferSearch()
   search.Visit(offer, Destination::Offer, root, field);
   search.Visit(root, Destination::Unresolved, std::nullopt, field);
   Check(search.Take(root, true, false).empty() && !search, "A selected bucket clears the draft before field placement");
+}
+
+static void PullCooldowns()
+{
+  using namespace pull_cooldowns;
+  constexpr int64_t order = 1800000000000LL, hour = 3600000;
+  Check(Millis(order / 1000, 123456789) == order + 123 && !Millis(0, 0) && !Millis(1, -1) && !Millis(1, 1000000000)
+            && !Millis(INT64_MAX, 0),
+        "cooldown timestamps validate both fields");
+  Check(Window{true, false, 1, 0}.Ready(order) && !Window{true, true, 1, 0}.Ready(order)
+            && !Window{true, false, 2, 0}.Ready(order) && !Window{true, false, 1, order + 1}.Ready(order)
+            && !Window{false, false, 1, 0}.Ready(order),
+        "only a ready, single-use offer starts an observation");
+  Check(Settled(2, 4) && !Settled(3, 4) && !Settled(2, 3) && !Settled(2, 5) && !Settled(nullptr, 4),
+        "failed, incomplete or unreadable claims cannot arm the timer");
+  const auto requested = Json::parse(R"([{"bundle":11,"quantity":1},{"bundle":12,"quantity":2}])");
+  Json       orders = Json::parse(R"([{"items":[{"bundle":12,"version":3}]},{"items":[{"bundle":11,"version":4}]}])");
+  orders[0]["created_ms"] = order + 123;
+  orders[1]["created_ms"] = order;
+  Awards matches;
+  auto   match = [&](const Json& req, const Json& granted) {
+    return Match(req, granted, order - 50, order + 2450, matches);
+  };
+  Check(match(requested, orders).empty() && matches.size() == 2 && matches.at(11).created == order
+            && matches.at(12).created == order + 123 && matches.at(11).version == 4,
+        "bulk timestamps follow bundle IDs");
+  const auto cost = Json::parse(R"([{"id":"747099341","amount64":14300}])");
+  Purchase   p{11, {1, cost, 0}, matches.at(11), order - 50, order + 2450};
+  Window     after{true, true, 0, order + 22 * hour};
+  Check(Interval(p, after, cost) == 22 * hour && Interval(p, {true, true, 0, order + 70 * hour}, cost) == 70 * hour,
+        "late delivery never shortens a server interval");
+  Check(!Interval(p, {true, false, 0, after.opens}, cost) && !Interval(p, {true, true, 1, after.opens}, cost)
+            && !Interval(p, {false, true, 0, after.opens}, cost) && !Interval(p, {true, true, 0, order - 1}, cost)
+            && !Interval(p, after, Json::array()) && !Interval(p, after, nullptr),
+        "a stale, ambiguous or repriced timer cannot qualify");
+  p.offer.previous = after.opens;
+  Check(!Interval(p, after, cost), "a reused deadline is never a new sample");
+  auto reject = [&](auto edit) {
+    auto copy = orders;
+    edit(copy);
+    return !match(requested, copy).empty() && matches.empty();
+  };
+  Check(reject([](Json& a) { a.erase(0); }) && reject([](Json& a) { a[1] = a[0]; })
+            && reject([](Json& a) { a[1]["items"][0]["bundle"] = 13; })
+            && reject([](Json& a) { a[1]["items"].push_back(a[0]["items"][0]); })
+            && reject([](Json& a) { a[1]["created_ms"] = nullptr; }) && reject([](Json& a) { a[1]["created_ms"] = 1; })
+            && reject([](Json& a) { a[0]["created_ms"] = 1900000000000LL; })
+            && !match(Json::array({requested[0], requested[0]}), orders).empty() && matches.empty(),
+        "incomplete, duplicated, unrelated or stale orders leave no partial observations");
 }
 
 static void RefineryPulls()
@@ -4426,6 +4476,7 @@ int main()
   RecycledCardDetails();
   BulkSelectionCopy();
   RefineryPulls();
+  PullCooldowns();
   BulkSelectionHistory();
   ClaimMemory();
   ClaimCatalog();
