@@ -114,6 +114,37 @@ inline std::optional<ClaimLayout> ClaimList(float width, float height)
   return L{button, center, left, top, size_t(std::clamp(space / L::card, 1.f, 4.f))};
 }
 
+// Coordinates are local to the store canvas, measured from its upper left.
+// Prefer the space immediately above the card, then the side facing inward.
+// A clipped card with its chip offscreen cannot own a decision.
+struct OfferBounds {
+  float left, top, right, bottom;
+  bool  operator==(const OfferBounds&) const = default;
+  struct Position {
+    float x, y;
+  };
+  std::optional<Position> Place(float width, float height, float w, float h) const
+  {
+    constexpr float gap = 8;
+    const float     x = (left + right) / 2, y = top + (bottom - top) * .46f;
+    if (!std::isfinite(width) || !std::isfinite(height) || !std::isfinite(x) || !std::isfinite(y) || left >= right
+        || top >= bottom || width < w + gap * 2 || height < h + gap * 2 || x < 0 || x > width || y < 0 || y > height)
+      return {};
+    const float centered = std::clamp(x - w / 2, gap, width - w - gap);
+    const float beside   = std::clamp(y - h / 2, gap, height - h - gap);
+    if (top >= h + gap * 2)
+      return Position{centered, top - gap - h};
+    if (right + w + gap * 2 <= width)
+      return Position{right + gap, beside};
+    if (left >= w + gap * 2)
+      return Position{left - gap - w, beside};
+    if (bottom + h + gap * 2 <= height)
+      return Position{centered, bottom + gap};
+    // On a small canvas keep the native action at the foot of the tile clear.
+    return Position{centered, std::clamp(y - gap - h, gap, height - h - gap)};
+  }
+};
+
 // A toggle or automatic update can change the list before shortcut dispatch.
 struct DrawerInput {
   std::optional<int> blocked_frame;

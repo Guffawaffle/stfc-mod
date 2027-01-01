@@ -3,6 +3,7 @@
 #include "features/bulk_review.h"
 #include "features/bulk_view.h"
 #include "features/dropdown_controls.h"
+#include "features/store_input.h"
 #include "game/shop_choices.h"
 #include <spdlog/spdlog.h>
 
@@ -96,8 +97,31 @@ class OfferIndicators : protected DropdownControls
   }
 
 public:
+  // Both references belong to this particular binding. Recycling, even
+  // back to the same bundle, destroys the decoration and retires the pick.
   struct Pick {
     int64_t saved{}, offer{};
+    il2cpp::GcHandle widget, decoration;
+
+    std::optional<store_input::OfferBounds> Bounds(CanvasController* canvas) const
+    {
+      auto* tile   = widget.Get<BundleDataWidget>();
+      auto* root   = decoration.Get<unity::GameObject>();
+      auto* bundle = unity::ActiveAndEnabled(tile) ? tile->Context() : nullptr;
+      if (!bundle || bundle->BundleId() != offer || !unity::Alive(root) || !root->activeInHierarchy()
+          || !unity::Alive(canvas) || CanvasController::Of(tile) != canvas)
+        return {};
+      auto* rect   = root->GetComponent<unity::RectTransform>();
+      auto* host   = canvas->transform();
+      auto* parent = host ? host->As<unity::RectTransform>() : nullptr;
+      if (!rect || !parent)
+        return {};
+      auto r = rect->rect(), bounds = parent->rect();
+      auto a = parent->InverseTransformPoint(rect->TransformPoint({r.x, r.y + r.height, 0}));
+      auto b = parent->InverseTransformPoint(rect->TransformPoint({r.x + r.width, r.y, 0}));
+      return store_input::OfferBounds{a.x - bounds.x, bounds.y + bounds.height - a.y, b.x - bounds.x,
+                                      bounds.y + bounds.height - b.y};
+    }
   };
 
   void Clear()
@@ -322,7 +346,8 @@ public:
       auto* widget = card.widget.Get<BundleDataWidget>();
       auto* bundle = unity::ActiveAndEnabled(widget) ? widget->Context() : nullptr;
       if (bundle && bundle->BundleId() == card.offer && CanvasController::Of(widget) == canvas)
-        return Pick{index_.offers.at(card.offer).saved, card.offer};
+        return Pick{index_.offers.at(card.offer).saved, card.offer, il2cpp::GcHandle::Weak(widget),
+                    il2cpp::GcHandle::Weak(card.root.Get<unity::GameObject>())};
     }
     return {};
   }

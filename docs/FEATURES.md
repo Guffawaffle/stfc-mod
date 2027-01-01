@@ -104,9 +104,11 @@ An order alone does not establish a cooldown. The mod also checks the refreshed 
 Choose your offers in the game's bulk editor. **Confirm** saves your choices for this account and store on this PC.
 You still choose when to claim.
 
-- After a pull or a save, you can export your active selections or compare a backup as soon as
-  Claim Guard verifies your list. Older offers stay saved on this PC. Replacing a list waits
-  until the game finishes updating.
+- Tap a warning like **Price increased** on an offer to review just that offer beside its card.
+  The **Claim Guard** button opens the full list, including offers missing from the store and **Manage Backup**.
+- After a pull or a save, Claim Guard checks the offers and quantities in your bulk list.
+  If some saved offers are still pending, you can review verified choices one at a time.
+  Replacing the whole list requires a complete match between the game and its saved selections.
 - If you already have selections, open **Claim Guard** and choose **Keep My Selections**. **Later** skips
   setup for this store until you restart. Opening a store for the first time won’t save a list for you.
 - A check inside the panel means the saved list matches the game. The number counts offers. An offer set to ×3 counts once.
@@ -114,7 +116,7 @@ You still choose when to claim.
   need to use some before you can select the offer again. **Keep for Later** saves the old choice.
 - If an exchange drops its grade from the name and the price rises, review the cost and
   improved rewards before you decide. Claim Guard won’t accept that change automatically.
-- Open **Claim Guard** or a marked offer to see what changed. **Always Keep** adds the selection back
+- **Always Keep** adds the selection back
   and keeps that quantity on future visits, even if the price changes. It only follows a clear match.
 - Some upgrades keep the same offer name. When Claim Guard can match one replacement with a higher
   price and better rewards, it shows the old and new costs for your saved quantity.
@@ -129,7 +131,8 @@ You still choose when to claim.
 - If the store stops offering a quantity or takes an offer out of bulk selection, **Check Again** looks
   for it again. **Remove** forgets just that saved choice after you confirm.
 - **Remove** asks you to confirm before forgetting the choice. **Undo** reverses the last verified
-  change while the panel is open and the list still matches. Edits you confirm in the game take priority.
+  change while the list still matches. After a single offer closes, open **Claim Guard** in the same
+  store to find **Undo**. Edits you confirm in the game take priority.
 - For an alert on an offer already selected, **Keep** leaves it selected. **Remember my choice** hides
   that same warning. Check unexpected quantities in the game's bulk editor.
 - If a save was interrupted, Claim Guard may ask about a missing choice. To keep it, select it in the

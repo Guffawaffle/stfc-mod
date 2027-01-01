@@ -2656,9 +2656,6 @@ static void ClaimCatalog()
             && evidence.native_is_bundle == 1 && evidence.memberships.shared == 2
             && evidence.memberships.simultaneous == 1 && evidence.memberships.mixed_names == 1,
         "absent keys, failed reads and counterexamples remain distinct");
-  Check(ReviewWait(kSavedSelectionWait) == "Reloading selections… Buttons return automatically."
-            && ReviewWait("Finish editing bulk selections.") == "Finish editing bulk selections.",
-        "post-save reload is not a request to edit or manually refresh");
   const Choices after_pull{{11, 2}, {12, 3}};
   auto preview = DescribeReload(after_pull, after_pull, 3);
   Check(preview.title == "2 selected in game" && preview.detail.starts_with("3 saved on this PC")
@@ -2666,18 +2663,17 @@ static void ClaimCatalog()
         "a post-purchase preview distinguishes persisted game choices from local history");
   Check(DescribeReload(after_pull, {{11, 1}, {12, 3}}, 2).title == "Checking selections…"
             && DescribeReload({}, {}, 2).title == "Checking selections…"
-            && !review::MatchesSelection(false, after_pull, after_pull),
-        "an empty, different or still loading list never authorizes a save");
+            && review::SelectionAccess(after_pull, after_pull, {}) == review::Access::Complete,
+        "a post-purchase exact comparison is ready as soon as the editor is clean");
   Retry retry;
   auto  now = Retry::Clock::time_point{};
   using namespace std::chrono_literals;
-  Retry resolved;
   {
     Retry returned;
     returned.Refreshed(now);
     Check(!returned.Due(now + 10s), "store refreshes do not start polling an idle drawer");
-    returned.Schedule(now, kSavedSelectionWait);
-    returned.Schedule(now, kSavedSelectionWait);
+    returned.Schedule(now, "editing");
+    returned.Schedule(now, "editing");
     returned.Refreshed(now);
     returned.Refreshed(now + 60ms);
     Check(!returned.Due(now + 99ms) && returned.Due(now + 100ms), "View return coalesces the header refresh burst");
@@ -2685,13 +2681,6 @@ static void ClaimCatalog()
     returned.Refreshed(now + 101ms);
     Check(!returned.Due(now + 10s), "a settled store stops the retry");
   }
-  resolved.Schedule(now, "editing");
-  resolved.Resolved();
-  Check(!resolved.Due(now), "an unrelated resolution cannot disturb the editing backoff");
-  resolved.Schedule(now, kSavedSelectionWait);
-  resolved.Resolved();
-  Check(resolved.Due(now) && !resolved.Reloaded(now, [] { return false; }) && !resolved.Due(now),
-        "a pending-resolution callback wakes a checked read, not a save");
   Check(!retry.Due(now) && retry.Schedule(now, "binding") && !retry.Due(now + 249ms) && retry.Due(now + 250ms),
         "waiting starts a delayed retry without polling every frame");
   now += 250ms;
@@ -2703,21 +2692,6 @@ static void ClaimCatalog()
         "backoff is bounded and a new gate restarts the short delay");
   retry.Schedule(now, {});
   Check(!retry.Due(now + 1h), "successful reads stop retries");
-  int probes = 0;
-  retry.Schedule(now, kSavedSelectionWait);
-  for (int s = 0; s < 34; ++s)
-    Check(!retry.Reloaded(now + std::chrono::seconds(s),
-                          [&] {
-                            ++probes;
-                            return false;
-                          }),
-          "a closed preview must not rescan while the load flag is false");
-  Check(probes > 0 && probes < 12
-            && retry.Reloaded(
-                now + 39s, [] { return true; })
-            && !retry.Reloaded(
-                now + 1h, [] { return true; }),
-        "a slow store reload rearms exactly one comparison");
 }
 
 static void ClaimMemory()
@@ -3400,19 +3374,18 @@ static void ClaimRecovery()
     other.label    = {"Ore", "refining materials"};
     other.quantity = 2;
     other.missing = other.recoverable = true;
-    review::Items hidden;
-    Check(!review::FocusOffer(choices, hidden, 10, 21) && choices.size() == 2 && hidden.empty(),
+    Check(!review::OfferFor(choices, 10, 21) && !review::OfferFor(choices, 30, 20),
           "a recycled tile cannot open an unrelated decision");
-    Check(review::FocusOffer(choices, hidden, 10, 20) && choices.size() == 1 && hidden.contains(30)
+    Check(review::OfferFor(choices, 10, 20) == &choices.at(10) && choices.size() == 2
               && review::VisibleRestores({&choices.at(10)}, 0, 1).empty(),
-          "opening a comparison never restores a different missing choice");
-    choices.merge(hidden);
+          "an offer decision never consumes, groups or hides a different missing choice");
     choices[40]       = choices[10];
     choices.at(40).id = 40;
     flags             = review::Indicators::From(choices, true);
     Check(flags.categories.at("augment") == 2 && flags.categories.at("refining materials") == 1
-              && flags.offers.at(20).saved == 0 && flags.count == 3,
-          "ambiguous tile goes to store review");
+              && flags.offers.at(20).saved == 0 && flags.count == 3 && !review::OfferFor(choices, 0, 20)
+              && !review::OfferFor(choices, 10, 20),
+          "an ambiguous tile cannot choose on behalf of either saved entry");
   }
   {
     using enum review::Pick;
@@ -3455,21 +3428,25 @@ static void ClaimRecovery()
         if (id <= 188)
           active[id] = 2;
       }
-      auto remaining = [](auto id, auto q) { return id > 188 && id <= 194 && q == 2; };
-      Check(review::VerifiedPending(active, prefs, true, 6, remaining)
-                && review::VerifiedPending(active, prefs, false, 6, remaining)
-                && !review::MatchesSelection(false, active, prefs),
-            "View and tab return allow a proven single choice, never a global save on a partial load");
-      Check(!review::VerifiedPending(active, prefs, true, 194, remaining)
-                && !review::VerifiedPending(active, prefs, true, 0, remaining)
-                && !review::VerifiedPending({}, prefs, true, 194, [](auto, auto) { return true; })
-                && !review::VerifiedPending(active, prefs, true, 6, [](auto id, auto) { return id != 191; }),
-            "an unresolved initial load, empty dictionary or wrong pending ID cannot authorize recovery");
-      prefs[194] = 1;
-      Check(!review::VerifiedPending(active, prefs, true, 6, remaining), "pending quantity must still match");
-      prefs[194]  = 2;
+      using enum review::Access;
+      Choices unresolved;
+      for (int id = 189; id <= 194; ++id)
+        unresolved[id] = 2;
+      Check(review::SelectionAccess(active, prefs, unresolved) == Individual
+                && review::SelectionAccess(active, prefs, {}) == Blocked
+                && review::SelectionAccess({}, prefs, prefs) == Blocked
+                && review::SelectionAccess({}, prefs, {}) == Blocked
+                && review::SelectionAccess(active, prefs, prefs) == Blocked,
+            "View return needs every pending quantity and at least one active choice");
+      unresolved[194] = 1;
+      Check(review::SelectionAccess(active, prefs, unresolved) == Blocked, "pending quantity must still match");
+      unresolved.erase(194);
+      unresolved[195] = 2;
+      Check(review::SelectionAccess(active, prefs, unresolved) == Blocked, "a different pending ID cannot stand in");
+      unresolved.erase(195);
+      unresolved[194] = 2;
       active[100] = 1;
-      Check(!review::VerifiedPending(active, prefs, true, 6, remaining), "a live edit blocks recovery after View");
+      Check(review::SelectionAccess(active, prefs, unresolved) == Blocked, "a live edit blocks recovery after View");
     }
     {
       History       remembered;
@@ -3484,8 +3461,12 @@ static void ClaimRecovery()
       Check(MatchesActiveBackup(scope, remembered, active, pending, away, true)
                 && MatchesActiveBackup(scope, remembered, active, active, away, false)
                 && !MatchesBackup(scope, remembered, active, active)
-                && !review::MatchesSelection(false, active, active),
-            "after Keep and Confirm, a verified active list can be exported without permitting writes");
+                && review::SelectionAccess(active, active, {{40, 1}}) == review::Access::Individual
+                && review::KnownPending({{40, 1}}, active, remembered, scope.client)
+                && !review::KnownPending({{40, 2}}, active, remembered, scope.client)
+                && !review::KnownPending({{60, 1}}, active, remembered, scope.client)
+                && !review::KnownPending({{40, 1}}, active, remembered, "other"),
+            "Confirm can omit an old pending ID. Only its remembered quantity permits an individual edit");
       Check(!MatchesActiveBackup(scope, remembered, active, pending, away, false)
                 && !MatchesActiveBackup(scope, remembered, active, pending, {40, 60}, true)
                 && !MatchesActiveBackup(scope, remembered, active, pending, {40}, true)
@@ -3627,8 +3608,8 @@ static void ClaimRecovery()
         previous.at(30).confirmed_client = factions.client;
         const auto verified              = review::Select(change, Forever, factions, previous, live, live, checksum);
         Check(verified && MatchesBackup(factions, verified->history, verified->live, verified->saved)
-                  && !review::MatchesSelection(false, verified->live, verified->saved),
-              "a verified Always Keep replacement permits backup reads while the native write gate stays closed");
+                  && review::SelectionAccess(verified->live, verified->saved, {}) == review::Access::Complete,
+              "a verified Always Keep replacement is immediately ready for backup and the next decision");
         const Choices replaced{{10, 2}, {30, 3}}, different{{20, 1}, {30, 3}};
         const Scope   otherClient{"main", "B", std::string(Factions)};
         Check(verified && !MatchesBackup(factions, verified->history, replaced, replaced)
@@ -4063,21 +4044,10 @@ static void ClaimRecovery()
             "one batch guard retires both grants before the native save");
       auto second    = lost;
       second.id      = 21;
-      auto  first    = review::Select(lost, Automatic, scope, approvals, live, leave->saved, checksum);
-      Retry reload;
-      auto  start = Retry::Clock::time_point{};
-      Retry drawer;
-      drawer.Schedule(start, "editing");
-      drawer.CloseInto(reload);
-      Check(reload.reason.empty(), "editing never starts a closed review timer");
-      drawer.Schedule(start, kSavedSelectionWait);
-      drawer.CloseInto(reload);
-      Check(drawer.reason.empty() && reload.reason == kSavedSelectionWait,
-            "opening then closing a pending preview hands off the reload wait");
-      Check(first && !reload.Reloaded(start + std::chrono::seconds(1), [] { return false; })
-                && reload.Reloaded(start + std::chrono::seconds(35), [] { return true; })
+      auto first     = review::Select(lost, Automatic, scope, approvals, live, live, checksum);
+      Check(first && review::SelectionAccess(first->live, first->saved, {}) == review::Access::Complete
                 && review::Select(second, Automatic, scope, first->history, first->live, first->saved, checksum),
-            "a second approved loss can recover after the first reload settles");
+            "a second approved loss can recover after the first exact readback");
     }
     shifted.terms["rewards"]["static"][0]["id"] = "13";
     Check(!review::Approved(record, shifted, scope, checksum), "a different reward is not an improvement");
@@ -4242,15 +4212,16 @@ static void ClaimRecovery()
   Compare(history, {{10, 2}, {30, 1}}, plan->restore, Change::Confirmed);
   Check(AllowsRestore(history, 30) && history.at(30).last == 1, "native re-selection supersedes leave off");
   const Choices expected{{10, 2}, {30, 2}, {40, 1}};
-  Check(!review::MatchesSelection(false, expected, expected) && review::MatchesSelection(true, expected, expected)
-            && review::MatchesSelection(false, expected, expected, &expected),
-        "cleared load flag permits exact readback only, never a write");
+  Check(review::SelectionAccess(expected, expected, {}) == review::Access::Complete
+            && review::SelectionAccess(expected, expected, {}, &expected) == review::Access::Complete
+            && review::SelectionAccess(expected, expected, {{50, 1}}, &expected) == review::Access::Blocked,
+        "a whole-list readback requires the requested selection and no remaining pending IDs");
   const Choices wrongQuantity{{10, 1}, {30, 2}, {40, 1}};
   const Choices substituted{{10, 2}, {20, 2}, {40, 1}};
-  Check(!review::MatchesSelection(false, expected, wrongQuantity, &expected)
-            && !review::MatchesSelection(false, wrongQuantity, wrongQuantity, &expected)
-            && !review::MatchesSelection(true, substituted, substituted, &expected)
-            && !review::MatchesSelection(true, expected, substituted),
+  Check(review::SelectionAccess(expected, wrongQuantity, {}, &expected) == review::Access::Blocked
+            && review::SelectionAccess(wrongQuantity, wrongQuantity, {}, &expected) == review::Access::Blocked
+            && review::SelectionAccess(substituted, substituted, {}, &expected) == review::Access::Blocked
+            && review::SelectionAccess(expected, substituted, {}) == review::Access::Blocked,
         "same counts with wrong quantities, IDs or divergent lists fail verification");
   auto hidden = items.at(10);
   hidden.id   = 40;
@@ -4481,6 +4452,21 @@ static void StoreAndHavenInputs()
 {
 
   using namespace store_input;
+  {
+    const OfferBounds type03{300, 542, 650, 1088}, polygon{694, 542, 1044, 1088};
+    auto              a = type03.Place(3440, 1440, 540, 170), b = polygon.Place(3440, 1440, 540, 246);
+    Check(a && b && a->x == 205 && b->x == 599 && a->y + 170 == 534 && b->y + 246 == 534,
+          "each Continuum decision and its expanded options anchor above the clicked tile");
+    auto left  = OfferBounds{12, 110, 200, 408}.Place(1280, 720, 540, 170);
+    auto right = OfferBounds{1080, 110, 1268, 408}.Place(1280, 720, 540, 170);
+    auto small = OfferBounds{250, 120, 430, 400}.Place(690, 366, 674, 198);
+    Check(left && right && small && left->x > 200 && right->x + 540 < 1080 && small->x == 8 && small->y >= 8
+              && small->y + 198 <= 358,
+          "top row decisions face inward and compact canvases clamp the popup");
+    Check(!type03.Place(520, 310, 540, 170) && !OfferBounds{-200, 0, -20, 300}.Place(1280, 720, 540, 170)
+              && !OfferBounds{50, 50, 50, 100}.Place(1280, 720, 540, 170),
+          "hidden and zero-size tiles cannot mount a popup");
+  }
   const auto wide_list = ClaimList(3440, 1440);
   const auto compact   = ClaimList(1280, 720);
   const auto chat_list = ClaimList(2738, 1440);

@@ -60,10 +60,8 @@ inline std::string ImportImpact(const mirror::Preview& preview)
 
 // Saving a selection can reset the same flag used at startup. Keep the
 // technical reason in the log and let the open review retry in either case.
-inline constexpr char kSavedSelectionWait[] = "Waiting for the saved selection load flag.";
-
-// While the game is reloading, an exact three-way match is enough to export
-// or compare a file. It never authorizes changing the game or the local list.
+// An exact three-way match permits exporting or comparing a file even
+// when unresolved IDs prevent a whole-list write.
 inline bool MatchesBackup(const Scope& scope, const History& history, const Choices& live, const Choices& persisted)
 {
   return scope.Valid() && !live.empty() && live == persisted
@@ -109,14 +107,7 @@ inline SelectionPreview DescribeReload(const Choices& live, const Choices& persi
           fmt::format("{} saved on this PC. Checking for changes…", saved)};
 }
 
-inline std::string    ReviewWait(std::string_view reason)
-{
-  if (reason == kSavedSelectionWait)
-    return "Reloading selections… Buttons return automatically.";
-  return std::string(reason);
-}
-
-// Back off while the player is editing or the store is reloading.
+// Only an open view can back off and retry an unfinished native operation.
 struct Retry {
   using Clock = std::chrono::steady_clock;
   Clock::time_point         next{};
@@ -130,30 +121,6 @@ struct Retry {
   {
     if (!reason.empty())
       next = std::min(next, now + std::chrono::milliseconds(100));
-  }
-  void Resolved()
-  {
-    if (reason == kSavedSelectionWait)
-      next = Clock::time_point::min();
-  }
-  void CloseInto(Retry& closed)
-  {
-    if (reason == kSavedSelectionWait)
-      closed = std::move(*this);
-    *this = {};
-  }
-  // A closed review checks only the native flag, then requests one new
-  // comparison. Never recapture the catalog just because time elapsed.
-  bool Reloaded(Clock::time_point now, auto loaded)
-  {
-    if (!Due(now))
-      return false;
-    if (!loaded()) {
-      Schedule(now, kSavedSelectionWait);
-      return false;
-    }
-    *this = {};
-    return true;
   }
   bool Schedule(Clock::time_point now, std::string why)
   {

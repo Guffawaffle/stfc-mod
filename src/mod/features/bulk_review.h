@@ -219,14 +219,18 @@ inline std::string MissingStatus(const Item& item, std::string_view store)
   return fmt::format("Missing from {}  ·  ×{}", store, item.quantity);
 }
 
-inline bool FocusOffer(Items& items, Items& other, int64_t saved, int64_t offer)
+// A card may point at a replacement, whose current ID differs from the
+// remembered ID. Never fall through to another row or to a group action.
+inline const Item* OfferFor(const Items& items, int64_t saved, int64_t offer)
 {
   auto it = items.find(saved);
-  if (!other.empty() || it == items.end() || it->second.id != saved || Tile(it->second) != offer)
-    return false;
-  other.swap(items);
-  items.insert(other.extract(saved));
-  return true;
+  if (saved <= 0 || offer <= 0 || it == items.end() || it->second.id != saved || it->second.unavailable
+      || Tile(it->second) != offer)
+    return nullptr;
+  for (const auto& [id, other] : items)
+    if (id != saved && !other.unavailable && Tile(other) == offer)
+      return nullptr;
+  return &it->second;
 }
 
 inline std::string_view TileCaption(const Item& item)
@@ -327,10 +331,6 @@ inline void ToggleDecision(Draft& draft, int64_t id, Decision decision)
   }
 }
 
-// A forced save can reset the game's initial-load flag. Only a post-save
-// readback with the exact expected ID/quantity map may ignore that flag.
-inline bool MatchesSelection(bool loaded, const Choices& live, const Choices& saved, const Choices* expected = nullptr)
-{ return live == saved && (expected ? live == *expected : loaded); }
 
 // Never silently skip a disabled or warning-only row in a page-wide action.
 inline Draft VisibleRestores(const std::vector<const Item*>& rows, size_t first, size_t end)

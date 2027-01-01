@@ -53,7 +53,7 @@ struct Container : il2cpp::Object {
            && value == quantity;
   }
 
-  const char* WaitReason(int32_t* unresolved = nullptr)
+  const char* WaitReason(int32_t* unresolved = nullptr, il2cpp::Object** dictionary = nullptr)
   {
     const auto dirty = TryCall<"HasChanges", bool>();
     if (!dirty)
@@ -63,6 +63,8 @@ struct Container : il2cpp::Object {
     auto pending = TryCall<"get_PendingBundleQuantityDictionary", il2cpp::Object*>();
     if (!pending)
       return "Cannot read pending bundles.";
+    if (dictionary)
+      *dictionary = pending.value;
     if (!pending.value) {
       if (unresolved)
         *unresolved = 0;

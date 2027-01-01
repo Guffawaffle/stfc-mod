@@ -35,16 +35,39 @@ inline std::optional<Choices> Pending(const Choices& live, const Choices& saved,
   return waiting;
 }
 
-// Returning from View can clear the load flag even though the container
-// still accounts for the entire saved list. During reload require a resolved
-// entry and an exact pending set. An initial all-pending list is not ready.
-inline bool VerifiedPending(const Choices& live, const Choices& saved, bool reloading, int32_t count, auto check)
+// Call only for the current store's clean main binding. Readback also
+// verifies the exact requested result, never just its size.
+enum class Access { Blocked, Individual, Complete };
+
+inline Access SelectionAccess(const Choices& live, const Choices& saved, const Choices& pending,
+                              const Choices* expected = nullptr)
 {
-  if (live.size() >= saved.size() || count <= 0)
-    return false;
-  if (reloading && (live.empty() || size_t(count) != saved.size() - live.size()))
-    return false;
-  return Pending(live, saved, check).has_value();
+  if (expected && (live != *expected || !pending.empty()))
+    return Access::Blocked;
+  if (pending.empty())
+    return live == saved ? Access::Complete : Access::Blocked;
+  if (live.empty() || pending.size() > MaxChoices)
+    return Access::Blocked;
+  for (const auto& [id, q] : pending)
+    if (id <= 0 || !q || live.contains(id))
+      return Access::Blocked;
+  // Confirm may have omitted pending IDs. Check every saved-only quantity
+  // here. Any extra pending IDs must also be proven against local history.
+  auto missing =
+      Pending(live, saved, [&](int64_t id, uint32_t q) { return pending.contains(id) && pending.at(id) == q; });
+  return missing ? Access::Individual : Access::Blocked;
+}
+
+inline bool KnownPending(const Choices& pending, const Choices& saved, const History& history, std::string_view client)
+{
+  for (const auto& [id, q] : pending) {
+    if (saved.contains(id))
+      continue;
+    const auto row = history.find(id);
+    if (row == history.end() || !row->second.Remembered(client) || row->second.confirmed != q)
+      return false;
+  }
+  return true;
 }
 
 inline std::string Approval(const Json& terms, uint32_t quantity, auto checksum)
