@@ -280,8 +280,33 @@ struct ActiveEffectWidget : Widget<StatusEffect> {
                                         : nullptr;
   }
 
-  static il2cpp::Object* Timer(StatusEffect* effect)
-  { return effect->Call<"get_Timer", settings_binding::ReferenceObject*>(); }
+  using TimerRead = il2cpp::CallResult<settings_binding::ReferenceObject*>;
+  static TimerRead TryTimer(StatusEffect* effect)
+  { return effect->TryCall<"get_Timer", settings_binding::ReferenceObject*>(); }
+
+  // The game can reuse the same status and timer for a different effect type.
+  struct Binding {
+    StatusEffectType type{StatusEffectType::Invalid};
+    il2cpp::GcHandle effect, timer;
+    bool             timer_known{};
+
+    bool Capture(StatusEffectType kind, StatusEffect* status, TimerRead clock)
+    {
+      type        = kind;
+      effect      = il2cpp::GcHandle::Strong(status);
+      timer       = il2cpp::GcHandle::Strong(clock.value);
+      timer_known = clock.succeeded;
+      return effect && (!clock.value || timer);
+    }
+
+    bool Matches(StatusEffectType kind, StatusEffect* status, TimerRead clock) const
+    { return type == kind && effect.Get() == status && timer_known == clock.succeeded && timer.Get() == clock.value; }
+
+    // Two unavailable reads may keep an icon on screen, but cannot authorize
+    // replacing its tooltip. A successful null read is a real timerless effect.
+    bool CanRefresh(StatusEffect* status, TimerRead clock) const
+    { return clock.succeeded && Matches(type, status, clock); }
+  };
 
   il2cpp::Object* Tooltip()
   { return Field<"_tooltip", settings_binding::ReferenceObject*>(); }

@@ -459,6 +459,7 @@ abilitybuttonrecoveryhooks = true
 alliancegamesstorehooks = true
 
 # Show owned counts and upgrade progress in reward item tooltips.
+# Also refresh System ship ability tooltips when opened. Restart after changing this switch.
 rewardtooltipprogresshooks = true
 
 # Enable recovery of interrupted action queues.

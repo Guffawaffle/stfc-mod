@@ -2283,8 +2283,26 @@ void FleetAbilityObservations(FleetPlayerData* fleet, FakeClass& effect_class, F
               called = true;
               return uintptr_t{1};
             }), T(intptr_class), {});
-  Require(!ActiveEffectWidget::Timer(reinterpret_cast<StatusEffect*>(effect)) && !called,
-          "an opaque timer pointer cannot become a managed handle");
+  auto*      status      = reinterpret_cast<StatusEffect*>(effect);
+  const auto unavailable = ActiveEffectWidget::TryTimer(status);
+  Require(!unavailable && !called, "an opaque timer pointer cannot become a managed handle");
+  Il2CppObject                        native_timer{&object_class.klass};
+  ActiveEffectWidget::Binding         binding;
+  constexpr auto                      hunt = StatusEffectType::AutoHuntingActivated;
+  const ActiveEffectWidget::TimerRead timerless{true, nullptr};
+  Require(binding.Capture(hunt, status, unavailable) && binding.Matches(hunt, status, unavailable)
+              && !binding.CanRefresh(status, unavailable),
+          "two failed timer reads can reuse an icon but must leave its tooltip untouched");
+  Require(!binding.Matches(hunt, status, timerless) && !binding.CanRefresh(status, timerless),
+          "a recovered timer getter requires a fresh binding before changing the tooltip");
+  Require(binding.Capture(hunt, status, timerless) && binding.CanRefresh(status, timerless)
+              && !binding.CanRefresh(status, unavailable),
+          "a verified timerless ability can refresh only while the timer remains readable");
+  const ActiveEffectWidget::TimerRead timed{true, reinterpret_cast<settings_binding::ReferenceObject*>(&native_timer)};
+  Require(binding.Capture(hunt, status, timed) && binding.CanRefresh(status, timed)
+              && !binding.Matches(StatusEffectType::TempAutoHuntingActivated, status, timed)
+              && !binding.CanRefresh(status, timerless),
+          "a changed type requires rebinding even when the game reuses both status and timer objects");
 }
 
 void PlayerBuffObservations()
