@@ -373,7 +373,7 @@ struct BuffTracker {
     } else {
       last_cooldowns.clear();
     }
-    return result.shown == cooldowns.entries.size();
+    return read.Complete() && result.shown == cooldowns.entries.size();
   }
 
   void Trace(const hyperthermic_decay::Rows& rows, spdlog::level::level_enum level)
@@ -719,7 +719,8 @@ struct BuffTracker {
         CompareLookups(work, sources, amplifiers, mantis);
       }
     }
-    Status(!ready || !abilities_ready || !cooldowns_ready ? "widgets_unavailable"
+    Status(!ready || !abilities_ready                     ? "widgets_unavailable"
+           : !cooldowns_ready                             ? "cooldowns_unavailable"
            : active && !ship_ready                        ? "ship_list_unavailable"
            : !player_ready                                ? "buff_list_unavailable"
            : ui.hyperthermic_decay_tracker && !amplifiers ? "amplifiers_unavailable"

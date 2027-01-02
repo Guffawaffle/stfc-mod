@@ -69,33 +69,65 @@ class CooldownIcon
     if (!unity::Alive(sprite))
       return {};
     auto* image = AddDialogImage(AddDialogPart(parent, name, {size, size}, offset), {1, 1, 1, 1});
-    if (!image)
+    if (!image || !image->TryCall<"set_raycastTarget", void(bool)>(false)
+        || !image->TryCall<"set_sprite", void(unity::Sprite*)>(sprite))
       return {};
-    image->SetRaycastTarget(false);
     image->SetPreserveAspect(true);
-    image->SetSprite(sprite);
     return il2cpp::GcHandle::Strong(image);
+  }
+
+  bool ShowBadge(bool visible)
+  {
+    auto* badge = badge_.Get<unity::Image>();
+    auto* owner = unity::Alive(badge) ? badge->gameObject() : nullptr;
+    return unity::Alive(owner) && owner->TryCall<"SetActive", void(bool)>(visible);
   }
 
   bool Create(unity::Transform* host, il2cpp::Object* font)
   {
     auto* mount = unity::CreateUiObject("CommunityMod_ShipCooldown", host, root_);
-    rect_       = il2cpp::GcHandle::Strong(mount);
+    if (!root_) {
+      if (auto* orphan = mount ? mount->gameObject() : nullptr; unity::Alive(orphan))
+        unity::Destroy(orphan);
+      return false;
+    }
+    rect_ = il2cpp::GcHandle::Strong(mount);
     if (!rect_ || !Image(mount, "CooldownFace", 48, CooldownArt::Get(false)))
       return false;
     auto* clock = CooldownArt::Get(true);
     image_      = Image(mount, "Ability", 36, clock);
     badge_      = Image(mount, "Clock", 22, clock, {13, -13});
-    if (!image_ || !badge_)
+    if (!image_ || !badge_ || !ShowBadge(false))
       return false;
-    badge_.Get<unity::Image>()->gameObject()->SetActive(false);
     auto* text = AddDialogText(mount, "Cooldown", font, 16, {52, 20}, {0, -36}, unity::TMP_Text::Alignment::Center);
     if (!text)
+      return false;
+    const auto raycast = text->TryCall<"get_raycastTarget", bool()>();
+    if (!raycast || raycast.value)
       return false;
     text->SetEnableWordWrapping(false);
     text->SetColor({.54f, .89f, 1, 1});
     label_ = il2cpp::GcHandle::Strong(text);
     return bool(label_);
+  }
+
+  // ImageSelector may finish loading after the timer starts. Follow changes
+  // on ordinary samples and retain the last live sprite while targeting.
+  bool RefreshArt(ShipActionPanelLocalViewController* panel, size_t slot)
+  {
+    auto* image   = image_.Get<unity::Image>();
+    auto* current = image->sprite();
+    if (!panel && unity::Alive(current))
+      return true;
+    auto*      sprite = panel ? hyperthermic_decay_binding::CooldownSprite(panel, slot, ability) : nullptr;
+    const bool native = unity::Alive(sprite);
+    if (!native)
+      sprite = CooldownArt::Get(true);
+    if (!sprite || (current != sprite && !image->TryCall<"set_sprite", void(unity::Sprite*)>(sprite))
+        || (native != native_ && !ShowBadge(native)))
+      return false;
+    native_ = native;
+    return true;
   }
 
 public:
@@ -127,13 +159,9 @@ public:
       }
       ability = item.ability;
     }
-    if (panel && !native_) {
-      auto* sprite = hyperthermic_decay_binding::CooldownSprite(panel, item.slot, ability);
-      if (unity::Alive(sprite)) {
-        image_.Get<unity::Image>()->SetSprite(sprite);
-        badge_.Get<unity::Image>()->gameObject()->SetActive(true);
-        native_ = true;
-      }
+    if (!RefreshArt(panel, item.slot)) {
+      Clear();
+      return false;
     }
     const auto seconds = system_buffs::AbilitySeconds(item.remaining);
     if (seconds != seconds_) {
@@ -153,8 +181,10 @@ public:
       placed_ = position;
     }
     auto* object = root_.Get<unity::GameObject>();
-    if (!object->activeSelf())
-      object->SetActive(true);
+    if (!unity::Alive(object) || (!object->activeSelf() && !object->TryCall<"SetActive", void(bool)>(true))) {
+      Clear();
+      return false;
+    }
     return true;
   }
 };

@@ -488,10 +488,12 @@ inline std::string_view CooldownOwnerError(ShipActionPanelLocalViewController* p
 {
   if (!unity::Alive(panel) || !selected)
     return "panel";
-  const auto context = panel->TryCall<"get_CanvasContext", il2cpp::Object*()>();
-  if (!context || !context.value)
+  // Require a managed reference before resolving IFleetsContext on its runtime class.
+  const auto      context = panel->TryCall<"get_CanvasContext", settings_binding::ReferenceObject*()>();
+  il2cpp::Object* canvas  = context ? context.value : nullptr;
+  if (!canvas)
     return "canvas";
-  const auto current = context.value->TryCall<"get_CurrentFleet", FleetPlayerData*()>();
+  const auto current = canvas->TryCall<"get_CurrentFleet", FleetPlayerData*()>();
   if (!current || !current.value)
     return "current_fleet";
   if (current.value != selected)
@@ -504,6 +506,9 @@ inline std::string_view CooldownOwnerError(ShipActionPanelLocalViewController* p
 struct CooldownRead {
   std::string_view error;
   size_t           scanned{}, timers{}, failed{};
+
+  bool Complete() const
+  { return error.empty() && !failed; }
 };
 
 // Sample the timer itself. The ability's effect, percentage progress and
