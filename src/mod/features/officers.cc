@@ -2,8 +2,10 @@
 // have reportedly restored this option (operator, 2026-10-26); preserve native entries and the duplicate-key check.
 // Future idea: player-defined sort precedence or custom sorts. This compatibility switch does not implement that.
 // [ui] lower_decks: below decks seats on scans, battle reports and the ship screen, plus tech on battle reports.
+// [ui] officer_reset_crew and officer_reset_filters: draft crew and filter controls on Assign Officers.
 
 #include "config.h"
+#include "embedded_clear_crew.h"
 #include "embedded_reset_image.h"
 #include "features/features.h"
 #include "features/lower_decks_assignment.h"
@@ -1674,12 +1676,14 @@ bool InstallLowerDecks()
 
 // Frames from the screen showing until the buttons are placed, so its layout has settled.
 constexpr int32_t kOfficerResetSettleFrames = 2;
+constexpr char    kOfficerClearCrewName[]   = "CommunityMod_ClearCrew";
 constexpr char    kOfficerResetCrewName[]   = "CommunityMod_ResetCrew";
 constexpr char    kOfficerResetFilterName[] = "CommunityMod_ResetFilter";
 
 il2cpp::GcHandle                   officer_reset_screen;
 int32_t                            officer_reset_retries      = 0;
 int32_t                            officer_reset_place_frames = 0;
+mod_settings::NativeCallback<void> officer_clear_crew_click;
 mod_settings::NativeCallback<void> officer_reset_crew_click;
 mod_settings::NativeCallback<void> officer_reset_filter_click;
 bool                               officer_reset_failure_logged        = false;
@@ -1727,6 +1731,12 @@ unity::Sprite* OfficerResetSprite()
   return icon.Load(g_embeddedResetImage, g_embeddedResetImage_SIZE) ? icon.Sprite() : nullptr;
 }
 
+unity::Sprite* OfficerClearCrewSprite()
+{
+  static auto& icon = *new unity::ImageAsset;
+  return icon.Load(g_embeddedClearCrew, g_embeddedClearCrew_SIZE) ? icon.Sprite() : nullptr;
+}
+
 // The info button right of the Officer Presets button, which has no field of its own: the nearest image of the
 // presets button's size on its row, to its right, in the local space of the presets button's parent.
 std::optional<OfficerResetBox> OfficerInfoButtonBox(unity::RectTransform* presets, unity::Transform* space)
@@ -1752,12 +1762,11 @@ std::optional<OfficerResetBox> OfficerInfoButtonBox(unity::RectTransform* preset
   return best;
 }
 
-// A square button under `parent`, out of any layout, that calls `click` on `receiver`: the reset icon over a frame
+// A square button under `parent`, out of any layout, that calls `click` on `receiver`: the supplied icon over a frame
 // drawn like `frame_source`, or over nothing when there is none. Inactive until placed.
 unity::GameObject* NewOfficerResetButton(std::string_view name, unity::Transform* parent, unity::Image* frame_source,
-                                         il2cpp::Object* receiver, il2cpp::Method click, unity::Color tint)
+                                         il2cpp::Object* receiver, il2cpp::Method click, unity::Sprite* sprite)
 {
-  auto*            sprite = OfficerResetSprite();
   const auto       action = il2cpp::GcHandle::Strong(sprite ? unity::UnityAction::New(receiver, click) : nullptr);
   il2cpp::GcHandle part, face;
   auto*            rect = action ? unity::CreateUiObject(name, parent, part) : nullptr;
@@ -1789,7 +1798,7 @@ unity::GameObject* NewOfficerResetButton(std::string_view name, unity::Transform
   inner->Place({inset, inset}, {1.0f - inset, 1.0f - inset}, {0.5f, 0.5f}, {0.0f, 0.0f}, {0.0f, 0.0f});
   icon->SetSprite(sprite);
   icon->SetPreserveAspect(true);
-  icon->SetColor(tint);
+  icon->SetColor({1.0f, 1.0f, 1.0f, 1.0f});
   icon->SetRaycastTarget(false);
   face.Get<unity::GameObject>()->SetActive(true);
   return object;
@@ -1816,28 +1825,38 @@ bool PlaceOfficerResetButton(std::string_view name, unity::Transform* parent, Of
   return true;
 }
 
-// Under the info button, a gap below it as wide as the one between it and the presets button.
-bool PlaceResetCrewButton(OfficerAssignmentViewController* screen)
+// Clear under Presets, restore under Info. Stack them under Presets if the Info column can't be located.
+bool PlaceCrewButtons(OfficerAssignmentViewController* screen)
 {
   auto* presets = screen->officerPresetsButton();
   auto* rect    = unity::Alive(presets) ? OfficerResetRectOf(presets) : nullptr;
   auto* parent  = rect ? rect->parent() : nullptr;
   if (!parent)
     return false;
-  const auto  own  = OfficerResetBoxIn(rect, parent);
+  const auto own = OfficerResetBoxIn(rect, parent);
   if (!std::isfinite(own.Height()) || own.Height() < 4.0f)
     return false;
-  const auto  info = OfficerInfoButtonBox(rect, parent);
-  auto        box  = info.value_or(own);
-  const float gap  = std::clamp(info ? info->left - own.right : own.Height() / 3.0f, 2.0f, own.Height() / 2.0f);
-  box.top          = box.bottom - gap;
-  box.bottom       = box.top - own.Height();
-  auto* object     = rect->gameObject();
-  auto* frame      = object ? object->GetComponent<unity::Image>() : nullptr;
-  return PlaceOfficerResetButton(kOfficerResetCrewName, parent, box, [&] {
-    return NewOfficerResetButton(kOfficerResetCrewName, parent, unity::Alive(frame) ? frame : nullptr, screen,
-                                 il2cpp::Method(officer_reset_crew_click.method()), {1.0f, 1.0f, 1.0f, 1.0f});
+  const auto  info  = OfficerInfoButtonBox(rect, parent);
+  const float gap   = std::clamp(info ? info->left - own.right : own.Height() / 3.0f, 2.0f, own.Height() / 2.0f);
+  const auto  below = [gap, height = own.Height()](OfficerResetBox box) {
+    box.top    = box.bottom - gap;
+    box.bottom = box.top - height;
+    return box;
+  };
+  const auto clear  = below(own);
+  auto*      object = rect->gameObject();
+  auto*      frame  = object ? object->GetComponent<unity::Image>() : nullptr;
+  if (!unity::Alive(frame))
+    frame = nullptr;
+  const bool clear_placed = PlaceOfficerResetButton(kOfficerClearCrewName, parent, clear, [&] {
+    return NewOfficerResetButton(kOfficerClearCrewName, parent, frame, screen,
+                                 il2cpp::Method(officer_clear_crew_click.method()), OfficerClearCrewSprite());
   });
+  const bool reset_placed = PlaceOfficerResetButton(kOfficerResetCrewName, parent, below(info.value_or(clear)), [&] {
+    return NewOfficerResetButton(kOfficerResetCrewName, parent, frame, screen,
+                                 il2cpp::Method(officer_reset_crew_click.method()), OfficerResetSprite());
+  });
+  return clear_placed && reset_placed;
 }
 
 // The frame image of a game button, to draw a reset button's frame like it.
@@ -1908,11 +1927,11 @@ bool PlaceResetFilterButton(OfficerAssignmentViewController* screen)
   auto* frame = OfficerResetFrameOf(screen->filterButton());
   if (!frame)
     frame = OfficerResetFrameOf(screen->officerPresetsButton());
-  auto* found = parent->Find(kOfficerResetFilterName);
-  auto* object =
-      found ? found->gameObject()
-            : NewOfficerResetButton(kOfficerResetFilterName, parent, frame, screen,
-                                    il2cpp::Method(officer_reset_filter_click.method()), {1.0f, 1.0f, 1.0f, 1.0f});
+  auto* found  = parent->Find(kOfficerResetFilterName);
+  auto* object = found
+                     ? found->gameObject()
+                     : NewOfficerResetButton(kOfficerResetFilterName, parent, frame, screen,
+                                             il2cpp::Method(officer_reset_filter_click.method()), OfficerResetSprite());
   auto* button = object ? object->GetComponent<unity::RectTransform>() : nullptr;
   auto* layout = object ? object->GetComponent<unity::LayoutElement>() : nullptr;
   if (!button || !layout)
@@ -1965,16 +1984,84 @@ bool PlaceResetFilterButton(OfficerAssignmentViewController* screen)
   return true;
 }
 
+OfficerAssignmentViewController* OfficerCrewScreen(Il2CppObject* receiver)
+{
+  auto* screen = officer_reset_screen.Get<OfficerAssignmentViewController>();
+  if (!Config::Get().ui.officer_reset_crew || receiver != screen || !unity::Alive(screen)
+      || !unity::ActiveAndEnabled(screen))
+    return nullptr;
+  return screen;
+}
+
 // Empties each filled seat through the game's own path, which presets also use to clear seats, so the officer
 // list, stats, synergy and the CONFIRM button follow as they do for a hand removal. Nothing is saved here.
-void OfficerResetCrewClick(Il2CppObject* receiver, const MethodInfo*)
+void OfficerClearCrewClick(Il2CppObject* receiver, const MethodInfo*)
 {
-  if (!Config::Get().ui.officer_reset_crew || receiver != officer_reset_screen.Get())
+  auto* screen = OfficerCrewScreen(receiver);
+  if (!screen)
     return;
-  auto* screen = static_cast<OfficerAssignmentViewController*>(static_cast<il2cpp::Object*>(receiver));
   for (auto* tile : il2cpp::Items(screen->crewTileHandlers()))
     if (unity::Alive(tile) && tile->OfficerAssigned())
       screen->AssignOfficerToCrewTile(tile, nullptr);
+  screen->UnselectAllButtonClicked();
+}
+
+// Discard on the leave dialog navigates back. Instead, compare the same ordered seats the game uses for
+// ScreenDirty and edit only the draft. Read the whole crew first: a failed read must never mean an empty seat.
+void OfficerResetCrewClick(Il2CppObject* receiver, const MethodInfo*)
+{
+  auto* screen = OfficerCrewScreen(receiver);
+  if (!screen)
+    return;
+  auto*         context = screen->context();
+  auto*         fleet   = context && context->ScreenDirty() ? context->CurrentFleet() : nullptr;
+  auto*         saved   = fleet ? fleet->FleetOfficersWithLockedCrew() : nullptr;
+  auto*         tiles   = screen->crewTileHandlers();
+  const int32_t count   = saved ? saved->Count() : 0;
+  if (!tiles || count <= 0 || static_cast<size_t>(count) != tiles->size())
+    return;
+
+  struct Change {
+    size_t           index;
+    bool             occupied;
+    il2cpp::GcHandle officer;
+  };
+  std::vector<Change> changes;
+  for (int32_t i = 0; i < count; ++i) {
+    const auto index = static_cast<size_t>(i);
+    auto*      tile  = (*tiles)[index];
+    if (!unity::Alive(tile))
+      return;
+    const auto current  = tile->TryOfficerAssigned();
+    const auto original = saved->TryCall<"get_Item", Officer*>(i);
+    if (!current || !original)
+      return;
+    if (current.value == original.value)
+      continue;
+    if (current.value && original.value) {
+      const auto from = current.value->Id();
+      const auto to   = original.value->Id();
+      if (!from || !to)
+        return;
+      if (from == to)
+        continue;
+    }
+    const auto locked = tile->TryIsLocked();
+    if (!locked || locked.value)
+      return;
+    auto officer = il2cpp::GcHandle::Strong(original.value);
+    if (original.value && !officer)
+      return;
+    changes.push_back({index, current.value != nullptr, std::move(officer)});
+  }
+
+  // Free moved officers before seating any of them, including a captain swapped with a below-decks officer.
+  for (const auto& change : changes)
+    if (change.occupied && !screen->AssignOfficerToCrewTile((*tiles)[change.index], nullptr))
+      return;
+  for (const auto& change : changes)
+    if (change.officer && !screen->AssignOfficerToCrewTile((*tiles)[change.index], change.officer.Get<Officer>()))
+      return;
   screen->UnselectAllButtonClicked();
 }
 
@@ -2016,7 +2103,7 @@ void OfficerResetFrame()
   if (!unity::Alive(screen))
     return;
   const bool filter = !Config::Get().ui.officer_reset_filters || PlaceResetFilterButton(screen);
-  const bool crew   = !Config::Get().ui.officer_reset_crew || PlaceResetCrewButton(screen);
+  const bool crew   = !Config::Get().ui.officer_reset_crew || PlaceCrewButtons(screen);
   if ((!filter || !crew) && officer_reset_retries > 0) {
     --officer_reset_retries;
     officer_reset_place_frames = 1;
@@ -2024,7 +2111,7 @@ void OfficerResetFrame()
   }
   if (!crew && !officer_reset_failure_logged) {
     officer_reset_failure_logged = true;
-    spdlog::warn("[OfficerReset] could not add the crew reset button on Assign Officers");
+    spdlog::warn("[OfficerReset] could not add both crew buttons on Assign Officers");
   }
 }
 
@@ -2040,6 +2127,7 @@ void OfficerAssignmentViewController_AboutToShow_Hook(auto original, OfficerAssi
     if (auto* object = found ? found->gameObject() : nullptr)
       object->SetActive(false);
   };
+  hide(_this->officerPresetsButton(), kOfficerClearCrewName);
   hide(_this->officerPresetsButton(), kOfficerResetCrewName);
   const auto& ui = Config::Get().ui;
   // The filter button and the moved CONFIRM stay until placed again, so the row does not jump.
@@ -2054,7 +2142,8 @@ void OfficerAssignmentViewController_AboutToShow_Hook(auto original, OfficerAssi
 bool InstallOfficerReset()
 {
   const auto* click = OfficerAssignmentViewController::Class::Method<void()>("UnselectAllButtonClicked").Info();
-  if (!officer_reset_crew_click.Initialize(click, OfficerResetCrewClick)
+  if (!officer_clear_crew_click.Initialize(click, OfficerClearCrewClick)
+      || !officer_reset_crew_click.Initialize(click, OfficerResetCrewClick)
       || !officer_reset_filter_click.Initialize(click, OfficerResetFilterClick)) {
     spdlog::warn("[OfficerReset] the Assign Officers screen no longer has the methods the reset buttons call");
     return false;

@@ -1333,8 +1333,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Show a Hide max checkbox on Officers for officers at their highest rank and level.");
   BOOL("officers", ui, officer_grey_unavailable, "Fade unavailable officers", Owner("OfficerUnavailable"), ReopenView,
        "Dim officers on away teams or other deployed ships. You can still select them.");
-  BOOL("officers", ui, officer_reset_crew, "Clear crew button", Owner("OfficerReset", true), ReopenView,
-       "Show a button on Assign Officers to empty all seats. Confirm to save the new crew.");
+  BOOL("officers", ui, officer_reset_crew, "Clear and restore crew buttons", Owner("OfficerReset", true), ReopenView,
+       "On Assign Officers, the trash can empties the seats and the arrow restores the last confirmed crew.");
   BOOL("officers", ui, officer_reset_filters, "Clear officer filters button", Owner("OfficerReset", true), ReopenView,
        "Show a button on Assign Officers to clear the search and all officer filters.");
   BOOL("officers", ui, officer_preset_search, "Officer preset search", Owner("OfficerPresetReorder", true), ReopenView,
