@@ -8,6 +8,7 @@
 #include <span>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace event_refresh
 {
@@ -63,6 +64,124 @@ struct Queue {
     retry_at.reset();
     next = now + 1s;
     return std::exchange(frames, 0u);
+  }
+};
+
+// The service reports a reusable signed ID, even for partial claims. Remember the
+// submitted final round by value. Only a success can schedule a local model read.
+class Claims
+{
+public:
+  struct Request {
+    event_follow::FinalClaim         claim;
+    int64_t                          end;
+    std::string_view                 type;
+    std::optional<Clock::time_point> due;
+    bool                             retry = false;
+    bool                             final_page = false;
+
+    // Only called after service success and a fresh check of this exact round.
+    // A matching reward page can corroborate success while the list is undecided.
+    bool Confirms(event_follow::FinalReward cached) const
+    {
+      using event_follow::FinalReward;
+      return cached == FinalReward::Claimed || (final_page && cached == FinalReward::Unknown);
+    }
+  };
+
+private:
+  std::vector<Request>             requests;
+  std::optional<Clock::time_point> next;
+
+  static event_follow::Round* Target(std::span<event_follow::Round> rounds, int64_t key, Clock::time_point now)
+  {
+    event_follow::Round* found = nullptr;
+    for (auto& round : rounds) {
+      if (round.Expired(now) || (round.row.details_id != key && round.daily_event != key))
+        continue;
+      const auto type = round.row.type;
+      if (found || round.daily_event || (type != "SMS" && type != "AMS" && type != "BP"))
+        return nullptr;
+      found = &round;
+    }
+    return found;
+  }
+
+public:
+  // Failed requests have no success callback. Drop stale entries once per
+  // submission, outside the loop over the members of Claim All.
+  void Prune(std::span<const event_follow::Round> rounds, Clock::time_point now)
+  {
+    std::erase_if(requests, [&](const auto& r) {
+      return std::ranges::none_of(rounds, [&](const auto& round) { return r.claim.Matches(round, now); });
+    });
+  }
+
+  void Begin(std::span<event_follow::Round> rounds, int64_t key, Clock::time_point now, auto read)
+  {
+    if (!key)
+      return;
+    // Even a partial submission supersedes an earlier request.
+    std::erase_if(requests, [key](const auto& r) { return r.claim.details_id == key; });
+    const auto* round = Target(rounds, key, now);
+    if (!round || round->row.reward != event_follow::FinalReward::Ready)
+      return;
+    const auto standing = read(*round);
+    if (!standing)
+      return;
+    if (auto claim = event_follow::FinalClaim::Capture(*round, *standing))
+      requests.push_back({std::move(*claim), round->row.end, round->row.type, {}});
+  }
+
+  void Success(int64_t key, Clock::time_point now)
+  {
+    for (auto& r : requests) {
+      if (r.claim.details_id != key || r.due)
+        continue;
+      r.due = now;
+      next  = std::min(next.value_or(now), now);
+    }
+  }
+
+  bool AwaitingPage() const
+  { return !requests.empty(); }
+
+  // The game can draw the reward before the success notification. A page is
+  // evidence for an existing request only. It never schedules a check itself.
+  void RecordPage(int64_t key, std::string_view id, int64_t start, int64_t end, std::string_view type,
+                  const event_milestones::Progress& page)
+  {
+    for (auto& r : requests) {
+      if (r.claim.details_id == key && r.claim.id == id && r.claim.start == start && r.end == end && r.type == type
+          && event_follow::FinalClaim::AtFinal(page, r.claim.total))
+        r.final_page = true;
+    }
+  }
+
+  bool Pending() const
+  { return next.has_value(); }
+
+  void Refresh(std::span<event_follow::Round> rounds, Clock::time_point now, auto check)
+  {
+    if (!next || now < *next)
+      return;
+    next.reset();
+    for (auto& r : requests) {
+      if (!r.due)
+        continue;
+      if (now >= *r.due) {
+        auto* round = Target(rounds, r.claim.details_id, now);
+        if (!round || !r.claim.Matches(*round, now) || round->row.end != r.end || round->row.type != r.type)
+          continue;
+        if (check(*round, std::as_const(r)) || r.retry)
+          continue;
+        // The success callback can run before the manager publishes the updated model.
+        r.retry = true;
+        r.due   = now + std::chrono::milliseconds(250);
+      }
+      next = std::min(next.value_or(*r.due), *r.due);
+    }
+    std::erase_if(requests, [now](const auto& r) { return r.due && *r.due <= now; });
   }
 };
 
