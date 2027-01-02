@@ -746,6 +746,7 @@ struct EventTracker {
   uint64_t                         pending_save = 0;
   std::vector<event_follow::Round> events;
   std::vector<TrackerClaim>        claims;
+  event_refresh::Claims            service_claims;
   event_follow::MapView            map;
   event_follow::TimerLog           timers;
   event_tracker::Hud               hud;
@@ -1211,6 +1212,51 @@ void ObserveTrackerRewards(GenericRewardContext* context)
   VisitTrackerRewards(context, [](EventModel* event) { UpdateFollow(event); });
 }
 
+void LogTrackerClaim(const event_follow::Round& round, const char* source, const char* result)
+{
+  if (Config::Get().diagnostics.event_milestones)
+    spdlog::info("[EventTracker] claim source={} event={:016x} type={} result={}", source,
+                 event_follow::LogToken(round.id, round.start), round.row.type, result);
+}
+
+bool ConfirmTrackerClaim(event_follow::Round& round, const event_follow::FinalClaim& request, const char* source)
+{
+  if (!request.Confirm(round, EventClock::now()))
+    return false;
+  event_tracker_state.Seen(round.id);
+  round.row.progress = TrackerProgress({request.total, request.total, 0}, FinalReward::Claimed);
+  event_tracker_state.InvalidateRounds();
+  LogTrackerClaim(round, source, "confirmed");
+  return true;
+}
+
+// A service success can outlive the popup. Verify collection on the same cached
+// occurrence without refreshing unrelated scores or retiring a row on a read failure.
+bool CheckTrackerClaim(event_follow::Round& round, const event_follow::FinalClaim& request, bool retry)
+{
+  using event_tracker_cache::Lookup;
+  if (!event_tracker_state.Wants(round.id))
+    return true;
+  const auto* source = retry ? "service-retry" : "service";
+  auto* event = event_tracker_cache::Existing().FindRound(round.id, round.start, round.row.end, round.row.details_id,
+                                                          retry ? Lookup::Scoring : Lookup::Details);
+  if (!event || CardTrackLabel(event, event_list::Category(event)) != round.row.type) {
+    LogTrackerClaim(round, source, "no-match");
+    return false;
+  }
+  const auto standing = ReadTrackedStanding(event);
+  if (!standing || !event_follow::FinalClaim::AtFinal(*standing, request.total)) {
+    LogTrackerClaim(round, source, "no-final-score");
+    return false;
+  }
+  const auto reward = TrackerReward(event, *standing);
+  if (reward != FinalReward::Claimed) {
+    LogTrackerClaim(round, source, reward == FinalReward::Ready ? "ready" : "unknown");
+    return false;
+  }
+  return ConfirmTrackerClaim(round, request, source);
+}
+
 void ObserveTrackerClaim(GenericRewardContext* context, GenericRewardContext::DataStatus status)
 {
   using Status         = GenericRewardContext::DataStatus;
@@ -1261,12 +1307,8 @@ void ObserveTrackerClaim(GenericRewardContext* context, GenericRewardContext::Da
       return;
     }
     for (const auto& request : pending.finals) {
-      if (request.Confirm(*round, EventClock::now())) {
-        tracker.Seen(round->id);
-        round->row.progress = TrackerProgress({request.total, request.total, 0}, FinalReward::Claimed);
-        tracker.InvalidateRounds();
+      if (ConfirmTrackerClaim(*round, request, "popup"))
         break;
-      }
     }
   });
   if (loading && !pending.finals.empty()) {
@@ -3351,8 +3393,10 @@ void EventTrackerFrame()
     milestone_log.Reset();
   const bool enabled = config.ui.show_event_tracker;
   if (!enabled || tracker.events.empty()) {
-    tracker.progress = {};
-    tracker.visit    = {};
+    tracker.claims.clear();
+    tracker.service_claims = {};
+    tracker.progress       = {};
+    tracker.visit          = {};
   } else if (tracker.progress.Pending()) {
     const auto now = EventClock::now();
     if (const auto frames = tracker.progress.Take(now, tracker.events)) {
@@ -3361,6 +3405,8 @@ void EventTrackerFrame()
     } else if (tracker.progress.TakeRetry(now))
       RefreshMergedProgress(tracker, 0);
   }
+  if (tracker.service_claims.Pending())
+    tracker.service_claims.Refresh(tracker.events, EventClock::now(), CheckTrackerClaim);
   if (tracker.navigation) {
     const bool tabs   = tracker.navigation->tabs.has_value();
     const auto result = !enabled ? "disabled"
@@ -3374,8 +3420,6 @@ void EventTrackerFrame()
   const bool auto_task = enabled && Config::Get().ui.event_tracker_alliance_task;
   const bool task_hud  = auto_task && tracker.OnHud();
   tracker_alliance.Frame(auto_task, task_hud);
-  if (!enabled || tracker.events.empty())
-    tracker.claims.clear();
   if (!enabled) {
     tracker.hidden_by_shortcut = false;
     tracker.section_attempts   = {};
@@ -3485,6 +3529,7 @@ void ResetEventTracker()
   event_tracker_state.hud.Reset();
   event_tracker_state.navigation.reset();
   event_tracker_state.claims.clear();
+  event_tracker_state.service_claims = {};
   event_tracker_state.events.clear();
   event_tracker_state.timers.Reset();
   event_tracker_state.map                = {};
@@ -3715,44 +3760,67 @@ void TournamentsEventContainer_AddToClaimableTournamentReward_Hook(auto original
     UpdateDaily(event);
 }
 
-// The success notification carries only a hash of the configuration. A recurring goal
-// reuses it, so associate the outgoing request with the specific tracked round first.
-void ObserveDailyRequest(ServerManagedReference* data)
+// The success notification carries only a hash of the configuration. Recurring
+// events reuse it, so associate the outgoing request with a specific round first.
+void ObserveTrackerRequest(ServerManagedReference* data)
 {
   auto& tracker = event_tracker_state;
   if (!data || std::this_thread::get_id() != milestone_game_thread || ModSessionSuspended()
       || !Config::Get().ui.show_event_tracker || tracker.events.empty())
     return;
+  const auto now = EventClock::now();
+  tracker.service_claims.Prune(tracker.events, now);
   VisitRewardModels(data, [&](EventModel* event) {
-    if (!event || !event->DailyGoal())
+    if (!event)
       return;
+    const auto key = event->TryEventId();
+    if (!key)
+      return;
+    if (!event->DailyGoal()) {
+      tracker.service_claims.Begin(
+          tracker.events, key.value, now, [&](const auto& round) -> std::optional<milestones::Standing> {
+            auto* schedule = event->Schedule();
+            if (!schedule || event->ConfigId() != round.id)
+              return {};
+            const auto start = schedule->TryStartTime();
+            const auto end   = schedule->TryEndTime();
+            if (!start || !end || start.value.Ticks() != round.start || end.value.Ticks() != round.row.end)
+              return {};
+            const auto  standing = ReadTrackedStanding(event);
+            const auto* result   = !standing                                                       ? "unreadable"
+                                   : event_follow::FinalClaim::AtFinal(*standing, round.row.total) ? "submitted"
+                                                                                                   : "partial";
+            LogTrackerClaim(round, "service", result);
+            return standing;
+          });
+      return;
+    }
     auto* schedule = event->Schedule();
     if (!schedule)
       return;
     const auto start  = schedule->TryStartTime();
-    const auto key    = event->TryEventId();
     const auto value  = event->TryCurrentValue();
     const auto target = event->TryMaxValue();
-    if (!start || !key || !value || !target)
+    if (!start || !value || !target)
       return;
     const auto standing = event_follow::DailyStanding(value.value, target.value);
     if (standing)
       event_follow::BeginDaily(tracker.events, event_follow::DailyKey(event->ConfigId()), start.value.Ticks(),
-                               key.value, *standing, EventClock::now());
+                               key.value, *standing, now);
   });
 }
 
 void TournamentService_ClaimTournamentReward_Hook(auto original, TournamentService* _this,
                                                   ServerManagedReference* event, ServerManagedReference* callbacks)
 {
-  ObserveDailyRequest(event);
+  ObserveTrackerRequest(event);
   original(_this, event, callbacks);
 }
 
 void TournamentService_ClaimTournamentsReward_Hook(auto original, TournamentService* _this,
                                                    ServerManagedReference* events, ServerManagedReference* callbacks)
 {
-  ObserveDailyRequest(events);
+  ObserveTrackerRequest(events);
   original(_this, events, callbacks);
 }
 
@@ -3766,10 +3834,12 @@ void TournamentsEventContainer_AddToClaimedRewardEvent_Hook(auto original, Tourn
   if (std::this_thread::get_id() != milestone_game_thread || ModSessionSuspended()
       || !Config::Get().ui.show_event_tracker)
     return;
-  if (const auto* daily = event_follow::ConfirmDaily(tracker.events, event_id, EventClock::now())) {
+  const auto now = EventClock::now();
+  if (const auto* daily = event_follow::ConfirmDaily(tracker.events, event_id, now)) {
     tracker.Seen(daily->id);
     tracker.map.Invalidate();
-  }
+  } else
+    tracker.service_claims.Success(event_id, now);
 }
 
 bool InstallDailyGoalTracker()

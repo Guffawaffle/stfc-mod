@@ -470,18 +470,25 @@ struct FinalClaim {
   int32_t     total;
   int64_t     details_id;
 
-  static std::optional<FinalClaim> Capture(const Round& round, event_milestones::Standing requested)
+  static bool AtFinal(const event_milestones::Standing& standing, int32_t expected)
+  { return expected > 0 && standing.total == expected && standing.reached == expected; }
+
+  static std::optional<FinalClaim> Capture(const Round& round, const event_milestones::Standing& requested)
   {
-    if (round.row.reward != FinalReward::Ready || requested.total <= 0 || requested.reached != requested.total
-        || requested.total != round.row.total)
+    if (round.row.reward != FinalReward::Ready || !AtFinal(requested, round.row.total))
       return {};
     return FinalClaim{round.id, round.start, requested.total, round.row.details_id};
   }
 
+  bool Matches(const Round& round, Clock::time_point now) const
+  {
+    return round.id == id && round.start == start && round.row.total == total && round.row.reward == FinalReward::Ready
+           && round.row.details_id == details_id && !round.Expired(now);
+  }
+
   bool Confirm(Round& round, Clock::time_point now) const
   {
-    if (round.id != id || round.start != start || round.row.total != total || round.row.reward != FinalReward::Ready
-        || round.row.details_id != details_id || round.Expired(now))
+    if (!Matches(round, now))
       return false;
     round.row.reward = FinalReward::Claimed;
     round.expires    = round.row.scoring_deadline.value_or(now);

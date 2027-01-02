@@ -5,8 +5,129 @@
 #include <cassert>
 #include <chrono>
 
+static void ClaimChecks()
+{
+  using namespace event_refresh;
+  using namespace event_follow;
+  using namespace std::chrono_literals;
+  const Clock::time_point t{10s};
+  const Round ready{"strike", 100, t + 1h,
+                    MakeRow("Strike", "SMS", "Ready to Claim", 200, FinalReward::Ready, {4, 4, 0}, {t + 1h, {}}, -42)};
+  std::vector<Round> rounds{ready};
+  Claims             claims;
+  const auto         score      = [](const Round&) { return std::optional{event_milestones::Standing{4, 4, 0}}; };
+  const auto         unexpected = [](const auto&...) {
+    assert(false);
+    return false;
+  };
+
+  // A late notification, a failed request, and an earlier popup page cannot complete a round.
+  claims.Success(-42, t);
+  assert(!claims.Pending());
+  claims.Begin(rounds, -42, t, score);
+  claims.Success(42, t);
+  assert(!claims.Pending());
+  ++rounds.front().start;
+  claims.Prune(rounds, t);
+  claims.Success(-42, t);
+  assert(!claims.Pending());
+  rounds.front() = ready;
+  claims.Begin(rounds, -42, t, score);
+  claims.Begin(rounds, -42, t, [](const auto&) { return std::optional{event_milestones::Standing{2, 4, 1}}; });
+  claims.Success(-42, t);
+  assert(!claims.Pending());
+
+  // Two members of Claim All can settle independently. Only the stale model is read twice.
+  auto pass           = ready;
+  pass.id             = "pass";
+  pass.row.type       = "BP";
+  pass.row.details_id = 17;
+  rounds.push_back(pass);
+  claims.Begin(rounds, -42, t, score);
+  claims.Begin(rounds, 17, t, score);
+  claims.Success(-42, t);
+  claims.Success(17, t);
+  int        reads  = 0;
+  const auto verify = [&](Round& round, const FinalClaim& claim, bool retry) {
+    ++reads;
+    if (round.id == "pass" && !retry)
+      return false;
+    return claim.Confirm(round, t);
+  };
+  claims.Refresh(rounds, t, verify);
+  assert(reads == 2 && claims.Pending() && rounds[0].row.reward == FinalReward::Claimed);
+  assert(rounds[1].row.reward == FinalReward::Ready);
+  claims.Success(17, t + 50ms);
+  claims.Refresh(rounds, t + 249ms, unexpected);
+  claims.Refresh(rounds, t + 250ms, verify);
+  assert(reads == 3 && !claims.Pending() && rounds[1].row.reward == FinalReward::Claimed);
+  claims.Success(17, t + 1s);
+  assert(!claims.Pending());
+
+  // A new success is due immediately even while another event awaits its retry.
+  rounds = {ready, pass};
+  claims.Begin(rounds, 17, t, score);
+  claims.Success(17, t);
+  claims.Refresh(rounds, t, verify);
+  claims.Prune(rounds, t + 5ms);
+  claims.Begin(rounds, -42, t + 5ms, score);
+  claims.Success(-42, t + 5ms);
+  claims.Refresh(rounds, t + 5ms, verify);
+  assert(reads == 5 && rounds[0].row.reward == FinalReward::Claimed && rounds[1].row.reward == FinalReward::Ready);
+  claims.Refresh(rounds, t + 250ms, verify);
+  assert(reads == 6 && !claims.Pending() && rounds[1].row.reward == FinalReward::Claimed);
+
+  // An expired, replaced, already confirmed or ambiguous target never reaches the cache.
+  const auto cancel = [&](auto change) {
+    rounds = {ready};
+    claims.Begin(rounds, -42, t, score);
+    claims.Success(-42, t);
+    assert(claims.Pending());
+    change(rounds.front());
+    claims.Refresh(rounds, t, unexpected);
+    assert(!claims.Pending());
+  };
+  cancel([](auto& r) { ++r.start; });
+  cancel([](auto& r) { ++r.row.end; });
+  cancel([](auto& r) { ++r.row.total; });
+  cancel([](auto& r) { r.row.type = "AMS"; });
+  cancel([](auto& r) { r.row.details_id = 42; });
+  cancel([](auto& r) { r.row.reward = FinalReward::Claimed; });
+  cancel([&](auto& r) { r.expires = t; });
+  cancel([&](auto&) { rounds.push_back(ready); });
+  cancel([&](auto&) { rounds.clear(); });
+
+  // No polling after an inconclusive retry, no reads for unsupported or ambiguous keys.
+  rounds             = {ready};
+  rounds[0].row.type = "AMS";
+  claims.Begin(rounds, -42, t, score);
+  claims.Success(-42, t);
+  reads = 0;
+  for (int i = 0; i < 1000; ++i)
+    claims.Refresh(rounds, t + i * 16ms, [&](auto&...) {
+      ++reads;
+      return false;
+    });
+  assert(reads == 2 && !claims.Pending() && rounds[0].row.reward == FinalReward::Ready);
+  rounds[0].row.type  = "SLB";
+  const auto no_score = [](const auto&) -> std::optional<event_milestones::Standing> {
+    assert(false);
+    return {};
+  };
+  claims.Begin(rounds, -42, t, no_score);
+  rounds = {ready, ready};
+  claims.Begin(rounds, -42, t, no_score);
+  rounds[1].row.details_id = 0;
+  rounds[1].daily_event    = -42;
+  claims.Begin(rounds, -42, t, no_score);
+  claims.Begin(rounds, 0, t, no_score);
+  claims.Success(-42, t);
+  assert(!claims.Pending());
+}
+
 int main()
 {
+  ClaimChecks();
   using namespace event_refresh;
   using namespace std::chrono_literals;
   const Clock::time_point            t{10s};
