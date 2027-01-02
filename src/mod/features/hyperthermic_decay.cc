@@ -1,5 +1,5 @@
 // [ui].ship_buff_tracker, hyperthermic_decay_tracker and mantis_buff_tracker share a System HUD.
-// The game owns their art, timer rings and click details. No detours or uploads.
+// The game owns their art, timer rings and click details.
 #include "config.h"
 #include "features/features.h"
 #include "features/hyperthermic_decay_hud.h"
@@ -688,5 +688,21 @@ void HyperthermicDecayFrame()
   buff_tracker->Update();
 }
 } // namespace
+
+// The native widget snapshots localized details when bound. Refresh only the
+// clicked System clone, without rebinding its ring or polling tooltip text.
+bool RefreshSystemAbilityTooltip(il2cpp::Object* trigger)
+{
+  if (!buff_tracker || !buff_tracker->in_system || !Config::Get().ui.ship_buff_tracker)
+    return false;
+  const auto* icon = buff_tracker->hud.TooltipOwner(trigger);
+  if (!icon)
+    return false;
+  auto* fleets   = FleetsManager::Existing();
+  auto  fleet    = il2cpp::GcHandle::Strong(fleets ? fleets->GetSelectedFleetData() : nullptr);
+  auto* selected = fleet.Get<FleetPlayerData>();
+  return selected && selected == buff_tracker->selected_fleet.Get()
+         && selected->ShipInstanceId() == buff_tracker->selected_ship && icon->RefreshTooltip(trigger, selected);
+}
 
 const Feature kHyperthermicDecay{"HyperthermicDecay", nullptr, nullptr, HyperthermicDecayFrame};

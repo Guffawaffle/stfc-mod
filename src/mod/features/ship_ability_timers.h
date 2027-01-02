@@ -20,7 +20,8 @@ struct Ability {
 class AbilityIcon
 {
   using View = hyperthermic_decay_binding::ActiveEffectWidget;
-  il2cpp::GcHandle root_, rect_, prefab_, view_, effect_, timer_, countdown_;
+  il2cpp::GcHandle root_, rect_, prefab_, view_, effect_, timer_, countdown_, tooltip_;
+  StatusEffectType type_{StatusEffectType::Invalid};
   unity::Vector2   size_{};
   int64_t          seconds_{};
   struct Placement {
@@ -53,11 +54,27 @@ class AbilityIcon
     timer_  = il2cpp::GcHandle::Strong(timer);
     if (!prefab_ || !view_ || !effect_ || (timer && !timer_) || !view->Bind(effect))
       return false;
+    tooltip_ = il2cpp::GcHandle::Weak(view->Tooltip());
     copy->SetActive(true);
     return true;
   }
 
 public:
+  bool OwnsTooltip(il2cpp::Object* trigger) const
+  { return trigger && tooltip_.Get() == trigger; }
+
+  bool RefreshTooltip(il2cpp::Object* trigger, FleetPlayerData* fleet) const
+  {
+    auto* view = view_.Get<View>();
+    if (!fleet || !unity::Alive(view) || !view->isActiveAndEnabled())
+      return false;
+    il2cpp::GcHandle current;
+    if (!fleet->TryActiveStatusTicks(type_, &current) || !current || current.Get() != effect_.Get())
+      return false;
+    auto* effect = current.Get<StatusEffect>();
+    return View::Timer(effect) == timer_.Get() && view->RefreshTooltip(trigger, effect);
+  }
+
   void Clear()
   {
     if (unity::Alive(root_.Get()))
@@ -82,13 +99,14 @@ public:
     auto* timer = View::Timer(effect);
     auto* view  = view_.Get<View>();
     if (!unity::Alive(root_.Get()) || !unity::Alive(rect_.Get()) || !unity::Alive(view) || prefab_.Get() != prefab
-        || effect_.Get() != effect || timer_.Get() != timer || view->Context() != effect) {
+        || type_ != item.type || effect_.Get() != effect || timer_.Get() != timer || view->Context() != effect) {
       Clear();
       if (!Create(host, prefab, effect, timer)) {
         Clear();
         return false;
       }
       ++created;
+      type_ = item.type;
       view = view_.Get<View>();
     }
     auto* mount  = rect_.Get<unity::RectTransform>();

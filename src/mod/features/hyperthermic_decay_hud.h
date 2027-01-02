@@ -71,6 +71,14 @@ public:
     size_t shown{}, from_panel{}, missing{}, created{};
   };
 
+  const AbilityIcon* TooltipOwner(il2cpp::Object* trigger) const
+  {
+    for (const auto& icon : abilities_)
+      if (icon.OwnsTooltip(trigger))
+        return &icon;
+    return nullptr;
+  }
+
   AbilityResult ShowAbilities(const std::vector<Ability>& items, hyperthermic_decay_binding::AbilityTimers* panel)
   {
     if (items.empty()) {

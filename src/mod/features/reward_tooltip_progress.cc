@@ -162,6 +162,10 @@ void TooltipWidget_OnDidBindContext_Hook(auto original, reward_store::TooltipWid
   reward_store::Roots roots;
   auto*               popup   = _this->Is<reward_store::TooltipWidget>() ? roots.Keep(_this) : nullptr;
   auto*               trigger = popup ? reward_store::Trigger(popup, roots) : nullptr;
+  if (trigger && roots.healthy && RefreshSystemAbilityTooltip(trigger)) {
+    original(_this);
+    return;
+  }
   auto*               item    = RewardItemForPopup(trigger, roots);
   auto                status  = item && roots.healthy ? RewardPopupStatus(item, roots) : std::string{};
   if (status.empty() || !roots.healthy) {
