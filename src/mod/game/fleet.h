@@ -319,6 +319,8 @@ struct StatusEffect : il2cpp::Object {
 
   il2cpp::CallResult<bool> TryIsStatusActive()
   { return planned_warp_binding::Scalar<"get_IsStatusActive", bool>(this); }
+  il2cpp::CallResult<StatusEffectType> TryEffectType()
+  { return TryCall<"get_EffectType", StatusEffectType>(); }
   il2cpp::CallResult<unity::TimeSpan> TryRemainingTimespan()
   {
     static const auto* method = [] {
@@ -387,6 +389,13 @@ struct FleetPlayerData : il2cpp::Object {
     auto* status = root.Get<StatusEffect>();
     if (!status)
       return {};
+    // A reused status can change type in place. Never bind another effect's
+    // details to the requested icon. Clock-only readers need no extra lookup.
+    if (source) {
+      const auto actual = status->TryEffectType();
+      if (!actual || actual.value != type)
+        return {};
+    }
     const auto active = status->TryIsStatusActive();
     if (!active)
       return {};

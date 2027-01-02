@@ -22,6 +22,10 @@ struct NavigationZoom;
 struct NavigationFleetWidget;
 struct OrbitFrameProvider;
 struct ShopListScrollerViewController;
+namespace il2cpp
+{
+struct Object;
+}
 namespace unity
 {
 struct Camera;
@@ -118,8 +122,9 @@ extern const Feature kAnomalyTimer;
 // system_ship_counter.cc: client-known player ships, independent of AAI.
 extern const Feature kSystemShipCounter;
 
-// hyperthermic_decay.cc: player-wide Beam Amplifiers and selected Mantis buffs.
+// hyperthermic_decay.cc: player-wide Beam Amplifiers and selected ship buffs.
 extern const Feature kHyperthermicDecay;
+bool                 RefreshSystemAbilityTooltip(il2cpp::Object* trigger);
 
 // audio.cc
 extern const Feature kAudio;

@@ -280,8 +280,38 @@ struct ActiveEffectWidget : Widget<StatusEffect> {
                                         : nullptr;
   }
 
-  static il2cpp::Object* Timer(StatusEffect* effect)
-  { return effect->Call<"get_Timer", settings_binding::ReferenceObject*>(); }
+  using TimerRead = il2cpp::CallResult<settings_binding::ReferenceObject*>;
+  static TimerRead TryTimer(StatusEffect* effect)
+  { return effect->TryCall<"get_Timer", settings_binding::ReferenceObject*>(); }
+
+  // The game can reuse the same status and timer for a different effect type.
+  struct Binding {
+    StatusEffectType type{StatusEffectType::Invalid};
+    il2cpp::GcHandle effect, timer;
+    bool             timer_known{};
+
+    bool Capture(StatusEffectType kind, StatusEffect* status, TimerRead clock)
+    {
+      type        = kind;
+      effect      = il2cpp::GcHandle::Strong(status);
+      timer       = il2cpp::GcHandle::Strong(clock.value);
+      timer_known = clock.succeeded;
+      return effect && (!clock.value || timer);
+    }
+
+    bool Matches(StatusEffectType kind, StatusEffect* status, TimerRead clock) const
+    { return type == kind && effect.Get() == status && timer_known == clock.succeeded && timer.Get() == clock.value; }
+
+    // Two unavailable reads may keep an icon on screen, but cannot authorize
+    // replacing its tooltip. A successful null read is a real timerless effect.
+    bool CanRefresh(StatusEffect* status, TimerRead clock) const
+    { return clock.succeeded && Matches(type, status, clock); }
+  };
+
+  il2cpp::Object* Tooltip()
+  { return Field<"_tooltip", settings_binding::ReferenceObject*>(); }
+
+  bool RefreshTooltip(il2cpp::Object* trigger, StatusEffect* effect);
 
   bool HasCountdown()
   {
@@ -319,6 +349,25 @@ struct AbilityStyle : il2cpp::Object {
 struct AbilitySettings : il2cpp::Object {
   using Class = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Ships", "ActivatedShipAbilitiesSettings">;
 
+  // A private destination selects the native builder's ValueCopy path, which
+  // copies the parameters instead of sharing a template's parameter array.
+  il2cpp::GcHandle BuildTooltip(StatusEffect* effect)
+  {
+    auto  root  = il2cpp::GcHandle::Strong(il2cpp::New<LocaleTextContext>());
+    auto* entry = root.Get<LocaleTextContext>();
+    if (!entry)
+      return {};
+    const auto built = TryCall<"TryBuildEffectTooltipEntry", bool>(effect, std::ref(entry));
+    if (!built || !built.value || !entry)
+      return {};
+    if (entry != root.Get())
+      root = il2cpp::GcHandle::Strong(entry);
+    auto* text = root.Get<LocaleTextContext>();
+    if (!text || !text->TryCall<"set_OverrideBaseIdentifier", void>(true))
+      return {};
+    return root;
+  }
+
   // A known style is required before creating an icon for a fleet-only status.
   // Distinguish a missing style from an unavailable lookup.
   il2cpp::CallResult<std::optional<AbilityCategory>> Category(StatusEffectType type)
@@ -339,6 +388,18 @@ struct AbilitySettings : il2cpp::Object {
     return {true, category.value};
   }
 };
+
+inline bool ActiveEffectWidget::RefreshTooltip(il2cpp::Object* trigger, StatusEffect* effect)
+{
+  if (!trigger || !effect || Tooltip() != trigger || Context() != effect)
+    return false;
+  auto* settings = Field<"_abilitiesSettings", AbilitySettings*>();
+  if (!unity::Alive(settings))
+    return false;
+  auto entry = settings->BuildTooltip(effect);
+  return entry && unity::Alive(this) && Context() == effect && Tooltip() == trigger && unity::Alive(trigger)
+         && trigger->TryCall<"set_Description", void>(entry.Get<LocaleTextContext>());
+}
 
 struct AbilityTimers : Widget<il2cpp::Object> {
   using Class   = il2cpp::Class<"Assembly-CSharp", "Digit.Prime.Ships", "ActiveAbilityEffectsWidget">;
@@ -362,7 +423,7 @@ struct AbilityTimers : Widget<il2cpp::Object> {
         return false;
       if (!item.value)
         continue;
-      const auto type = item.value->TryCall<"get_EffectType", StatusEffectType>();
+      const auto type = item.value->TryEffectType();
       if (!type)
         return false;
       visit(type.value);

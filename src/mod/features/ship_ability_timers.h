@@ -20,7 +20,8 @@ struct Ability {
 class AbilityIcon
 {
   using View = hyperthermic_decay_binding::ActiveEffectWidget;
-  il2cpp::GcHandle root_, rect_, prefab_, view_, effect_, timer_, countdown_;
+  il2cpp::GcHandle root_, rect_, prefab_, view_, countdown_, tooltip_;
+  View::Binding    binding_;
   unity::Vector2   size_{};
   int64_t          seconds_{};
   struct Placement {
@@ -29,7 +30,8 @@ class AbilityIcon
   };
   std::optional<Placement> placed_;
 
-  bool Create(unity::Transform* host, unity::GameObject* prefab, StatusEffect* effect, il2cpp::Object* timer)
+  bool Create(unity::Transform* host, unity::GameObject* prefab, StatusEffectType type, StatusEffect* effect,
+              View::TimerRead timer)
   {
     auto* mount = unity::CreateUiObject("CommunityMod_ShipEffect", host, root_);
     rect_       = il2cpp::GcHandle::Strong(mount);
@@ -49,15 +51,29 @@ class AbilityIcon
     rect->Place({0, 1}, {0, 1}, {0, 1}, size_, {});
     prefab_ = il2cpp::GcHandle::Strong(prefab);
     view_   = il2cpp::GcHandle::Strong(view);
-    effect_ = il2cpp::GcHandle::Strong(effect);
-    timer_  = il2cpp::GcHandle::Strong(timer);
-    if (!prefab_ || !view_ || !effect_ || (timer && !timer_) || !view->Bind(effect))
+    if (!prefab_ || !view_ || !binding_.Capture(type, effect, timer) || !view->Bind(effect))
       return false;
+    tooltip_ = il2cpp::GcHandle::Weak(view->Tooltip());
     copy->SetActive(true);
     return true;
   }
 
 public:
+  bool OwnsTooltip(il2cpp::Object* trigger) const
+  { return trigger && tooltip_.Get() == trigger; }
+
+  bool RefreshTooltip(il2cpp::Object* trigger, FleetPlayerData* fleet) const
+  {
+    auto* view = view_.Get<View>();
+    if (!fleet || !unity::Alive(view) || !view->isActiveAndEnabled())
+      return false;
+    il2cpp::GcHandle current;
+    if (!fleet->TryActiveStatusTicks(binding_.type, &current) || !current)
+      return false;
+    auto* effect = current.Get<StatusEffect>();
+    return binding_.CanRefresh(effect, View::TryTimer(effect)) && view->RefreshTooltip(trigger, effect);
+  }
+
   void Clear()
   {
     if (unity::Alive(root_.Get()))
@@ -79,12 +95,12 @@ public:
       Clear();
       return false;
     }
-    auto* timer = View::Timer(effect);
+    const auto timer = View::TryTimer(effect);
     auto* view  = view_.Get<View>();
     if (!unity::Alive(root_.Get()) || !unity::Alive(rect_.Get()) || !unity::Alive(view) || prefab_.Get() != prefab
-        || effect_.Get() != effect || timer_.Get() != timer || view->Context() != effect) {
+        || !binding_.Matches(item.type, effect, timer) || view->Context() != effect) {
       Clear();
-      if (!Create(host, prefab, effect, timer)) {
+      if (!Create(host, prefab, item.type, effect, timer)) {
         Clear();
         return false;
       }

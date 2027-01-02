@@ -2098,9 +2098,10 @@ void CheckedUnityVisualObservations()
 // Exercise the production Mirror bindings with the controlled runtime, including
 // same-size metadata drift that ordinary slot matching deliberately permits.
 struct MirrorEffectFixture {
-  Il2CppObject header;
-  bool         active = true;
-  int64_t      ticks  = 0x123456789abcdefLL;
+  Il2CppObject     header;
+  bool             active = true;
+  int64_t          ticks  = 0x123456789abcdefLL;
+  StatusEffectType type   = static_cast<StatusEffectType>(137001);
 };
 struct MirrorFleetFixture {
   Il2CppObject         header;
@@ -2140,6 +2141,76 @@ unity::TimeSpan MirrorFixtureTime(MirrorEffectFixture* effect, const MethodInfo*
   return {effect->ticks};
 }
 
+void AbilityTooltipObservations(FakeClass& settings, FakeClass& effect_class)
+{
+  using namespace hyperthermic_decay_binding;
+  struct Clone {
+    Il2CppObject  header;
+    Il2CppObject* settings;
+    Il2CppObject* trigger;
+  };
+  auto& widget  = Define("Digit.Prime.Ships", "ActiveEffectWidget", IL2CPP_TYPE_CLASS, &component_class);
+  auto& trigger = Define("Digit.Client.Tooltip", "TooltipTrigger", IL2CPP_TYPE_CLASS, &component_class);
+  static MirrorEffectFixture live{{&effect_class.klass}};
+  static Il2CppObject        replacement{&warp_locale_class.klass};
+  static Il2CppObject*       localized   = nullptr;
+  static StatusEffectType    shown_type  = StatusEffectType::ChainShotImmunityActivated;
+  static int64_t             shown_ticks = 20'935LL * 86400 * 10'000'000;
+  static bool                build = true, replace = false;
+  AddField(widget, "_abilitiesSettings", settings, offsetof(Clone, settings));
+  AddField(widget, "_tooltip", trigger, offsetof(Clone, trigger));
+  auto& getter =
+      AddMethod(widget, "get_Context", reinterpret_cast<void*>(+[](Il2CppObject*, const MethodInfo*) { return &live; }),
+                T(effect_class), {});
+  AddProperty(widget, "Context", &getter);
+  AddMethod(warp_locale_class, ".ctor",
+            reinterpret_cast<void*>(+[](Il2CppObject*, const MethodInfo*) { localized = nullptr; }), T(void_class), {});
+  AddMethod(
+      settings, "TryBuildEffectTooltipEntry",
+      reinterpret_cast<void*>(+[](Il2CppObject*, MirrorEffectFixture* effect, Il2CppObject** out, const MethodInfo*) {
+        Require(effect == &live && out && *out && RepairRooted(*out),
+                "tooltip uses the live status and a private rooted locale context");
+        if (replace)
+          *out = &replacement;
+        return build;
+      }),
+      T(bool_class), {T(effect_class), Ref(warp_locale_class)});
+  AddMethod(warp_locale_class, "set_OverrideBaseIdentifier",
+            reinterpret_cast<void*>(+[](Il2CppObject* entry, bool value, const MethodInfo*) {
+              Require(RepairRooted(entry) && value, "the locale entry stays rooted during setup");
+              localized = entry;
+            }),
+            T(void_class), {T(bool_class)});
+  AddMethod(trigger, "set_Description",
+            reinterpret_cast<void*>(+[](Il2CppObject*, Il2CppObject* entry, const MethodInfo*) {
+              Require(RepairRooted(entry) && localized == entry && (entry == &replacement) == replace,
+                      "only the native builder's localized entry is published");
+              shown_type  = live.type;
+              shown_ticks = live.ticks;
+            }),
+            T(void_class), {T(warp_locale_class)});
+  Il2CppObject config{&settings.klass}, popup{&trigger.klass}, other{&trigger.klass};
+  Clone        clone{{&widget.klass}, &config, &popup};
+  auto*        view   = reinterpret_cast<ActiveEffectWidget*>(&clone);
+  auto*        owner  = reinterpret_cast<il2cpp::Object*>(&popup);
+  auto         root   = il2cpp::GcHandle::Strong(&live.header);
+  auto*        effect = root.Get<StatusEffect>();
+  live.type           = StatusEffectType::AutoHuntingActivated;
+  live.ticks          = 1608LL * 10'000'000;
+  Require(!view->RefreshTooltip(reinterpret_cast<il2cpp::Object*>(&other), effect) && !localized,
+          "another trigger cannot receive the System clone's tooltip");
+  Require(view->RefreshTooltip(owner, effect) && shown_type == live.type && shown_ticks == live.ticks,
+          "opening the timer replaces stale immunity text with the current 26:48 status");
+  replace    = true;
+  live.ticks = 1574LL * 10'000'000;
+  Require(view->RefreshTooltip(owner, effect) && shown_ticks == live.ticks,
+          "reopening the same effect refreshes the native duration to 26:14");
+  build      = false;
+  live.ticks = 0;
+  Require(!view->RefreshTooltip(owner, effect) && shown_ticks == 1574LL * 10'000'000,
+          "a failed native build cannot publish even a non-null out value");
+}
+
 // Exercise a new status without a bound panel or a catalog entry in the mod.
 void FleetAbilityObservations(FleetPlayerData* fleet, FakeClass& effect_class, FakeClass& kind, Il2CppObject* effect)
 {
@@ -2175,8 +2246,6 @@ void FleetAbilityObservations(FleetPlayerData* fleet, FakeClass& effect_class, F
               return item;
             }),
             T(effect_class), {T(int_class)});
-  AddMethod(effect_class, "get_EffectType",
-            reinterpret_cast<void*>(+[](Il2CppObject*, const MethodInfo*) { return unknown; }), T(kind), {});
   AddMethod(settings, "TryGetStyleContextByStatusEffect",
             reinterpret_cast<void*>(+[](Il2CppObject*, StatusEffectType type, Il2CppObject** out, const MethodInfo*) {
               Require(out && !*out, "style lookup initializes its out-reference");
@@ -2189,6 +2258,7 @@ void FleetAbilityObservations(FleetPlayerData* fleet, FakeClass& effect_class, F
               return AbilityCategory::Debuff;
             }),
             T(category), {});
+  AbilityTooltipObservations(settings, effect_class);
   Il2CppObject native_settings{&settings.klass};
   auto*        config = reinterpret_cast<AbilitySettings*>(&native_settings);
   int          seen   = 0;
@@ -2213,8 +2283,26 @@ void FleetAbilityObservations(FleetPlayerData* fleet, FakeClass& effect_class, F
               called = true;
               return uintptr_t{1};
             }), T(intptr_class), {});
-  Require(!ActiveEffectWidget::Timer(reinterpret_cast<StatusEffect*>(effect)) && !called,
-          "an opaque timer pointer cannot become a managed handle");
+  auto*      status      = reinterpret_cast<StatusEffect*>(effect);
+  const auto unavailable = ActiveEffectWidget::TryTimer(status);
+  Require(!unavailable && !called, "an opaque timer pointer cannot become a managed handle");
+  Il2CppObject                        native_timer{&object_class.klass};
+  ActiveEffectWidget::Binding         binding;
+  constexpr auto                      hunt = StatusEffectType::AutoHuntingActivated;
+  const ActiveEffectWidget::TimerRead timerless{true, nullptr};
+  Require(binding.Capture(hunt, status, unavailable) && binding.Matches(hunt, status, unavailable)
+              && !binding.CanRefresh(status, unavailable),
+          "two failed timer reads can reuse an icon but must leave its tooltip untouched");
+  Require(!binding.Matches(hunt, status, timerless) && !binding.CanRefresh(status, timerless),
+          "a recovered timer getter requires a fresh binding before changing the tooltip");
+  Require(binding.Capture(hunt, status, timerless) && binding.CanRefresh(status, timerless)
+              && !binding.CanRefresh(status, unavailable),
+          "a verified timerless ability can refresh only while the timer remains readable");
+  const ActiveEffectWidget::TimerRead timed{true, reinterpret_cast<settings_binding::ReferenceObject*>(&native_timer)};
+  Require(binding.Capture(hunt, status, timed) && binding.CanRefresh(status, timed)
+              && !binding.Matches(StatusEffectType::TempAutoHuntingActivated, status, timed)
+              && !binding.CanRefresh(status, timerless),
+          "a changed type requires rebinding even when the game reuses both status and timer objects");
 }
 
 void PlayerBuffObservations()
@@ -2276,6 +2364,9 @@ void MirrorTimerBindingObservations(std::string_view mode)
             mode == "mirror-bindings-nonbool" ? T(int_class) : T(bool_class),
             {mode == "mirror-bindings-wrong-enum" ? T(wrong_kind) : T(kind), status_parameter});
   AddMethod(effect_class, "get_IsStatusActive", reinterpret_cast<void*>(&MirrorFixtureActive), T(bool_class), {});
+  AddMethod(effect_class, "get_EffectType",
+            reinterpret_cast<void*>(+[](MirrorEffectFixture* effect, const MethodInfo*) { return effect->type; }),
+            T(kind), {});
   AddMethod(effect_class, "GetRemainingTimespan", reinterpret_cast<void*>(&MirrorFixtureTime),
             mode == "mirror-bindings-wrong-time" ? T(wrong_time)
             : mode == "mirror-bindings-ref-time" ? Ref(time)
@@ -2327,11 +2418,21 @@ void MirrorTimerBindingObservations(std::string_view mode)
         for (auto type : {StatusEffectType::MirrorUniverseTimer, StatusEffectType::AutoHuntingActivated,
                           StatusEffectType::TempAutoHuntingActivated, static_cast<StatusEffectType>(137001)}) {
           expected_status     = type;
+          native_effect.type  = type;
           native_effect.ticks = 6'590'000'000LL;
           il2cpp::GcHandle bound;
           auto             ticks = fleet->TryActiveStatusTicks(type, &bound);
           Require(bound.Get<StatusEffect>() == status, "the display receives the verified native status");
           Require(ticks && ticks.value == native_effect.ticks, "selected status preserves a 10:59 timer");
+          const int previous_reads = mirror_fixture_times;
+          native_effect.type       = type == StatusEffectType::AutoHuntingActivated
+                                         ? StatusEffectType::TempAutoHuntingActivated
+                                         : StatusEffectType::AutoHuntingActivated;
+          Require(!fleet->TryActiveStatusTicks(type, &bound) && !bound && mirror_fixture_times == previous_reads,
+                  "a recycled effect with a different numeric type cannot supply a timer or tooltip");
+          native_effect.type = type;
+          Require(fleet->TryActiveStatusTicks(type, &bound) && bound.Get() == effect,
+                  "the original effect can be rebound as soon as its type matches");
           native_effect.active = false;
           const int reads      = mirror_fixture_times;
           ticks                = fleet->TryActiveStatusTicks(type, &bound);
