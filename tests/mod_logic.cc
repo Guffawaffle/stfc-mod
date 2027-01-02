@@ -5660,6 +5660,10 @@ static void SystemHudAlerts()
             && system_buffs::Countdown(140 * 60 + 50) == "2h21m" && system_buffs::Countdown(137 * 60 + 50) == "2h18m"
             && system_buffs::Countdown(86'400) == "1d00h",
         "buffs and cooldowns stay compact and use the same rounding at the hour boundary");
+  Check(system_buffs::Countdown(91, " ") == "1m 31s" && system_buffs::Countdown(3599, " ") == "59m 59s"
+            && system_buffs::Countdown(3600, " ") == "1h 00m" && system_buffs::Countdown(7799, " ") == "2h 10m"
+            && system_buffs::Countdown(86'400, " ") == "1d 00h" && system_buffs::Countdown(0, " ").empty(),
+        "Dock timers separate units and preserve rounding and expiry");
   system_buffs::Cooldowns cooldowns;
   const auto sampled = system_buffs::Cooldowns::Clock::time_point{};
   Check(cooldowns.Begin(21, false, sampled) && cooldowns.Add(11, 0, 10'000'001, false)

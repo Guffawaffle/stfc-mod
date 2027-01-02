@@ -6,6 +6,9 @@
 
 namespace dock_timer
 {
+inline constexpr float        kFleetTimerFontSize = 18.f;
+inline constexpr unity::Color kFleetTimerColor{.82f, .91f, .96f, 1};
+
 // Borrow the existing fleet bar bindings. Snapshots only live for a single
 // reconciliation and never keep a pooled widget bound to an old ship.
 struct Tile {

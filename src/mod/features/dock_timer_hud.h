@@ -72,7 +72,7 @@ struct Line {
   int64_t                              next{};
 
   static unity::TMP_Text* Text(unity::Transform* mount, il2cpp::Object* font, std::string_view name,
-                               unity::Vector2 size, unity::Vector2 position)
+                               unity::Vector2 size, unity::Vector2 position, float font_size = 16.f)
   {
     auto* part = AddDialogPart(mount, name, size, position);
     auto* text = part ? part->AddComponent<unity::TextMeshProUGUI>() : nullptr;
@@ -81,9 +81,9 @@ struct Line {
     if (font)
       text->SetFont(font);
     text->SetAlignment(unity::TMP_Text::Alignment::Center);
-    text->SetFontSize(16);
+    text->SetFontSize(font_size);
     text->SetRichText(false);
-    hyperthermic_decay_hud::TimerCaption::Configure(*text);
+    hyperthermic_decay_hud::TimerCaption::Configure(*text, font_size);
     return text;
   }
 
@@ -199,10 +199,10 @@ struct Line {
       return false;
     if (!AddIcon(mount, font))
       return false;
-    auto* text = Text(mount, font, "Time", {72, 26}, {15, 0});
+    auto* text = Text(mount, font, "Time", {72, 26}, {15, 0}, kFleetTimerFontSize);
     if (!text)
       return false;
-    text->SetColor(cold ? unity::Color{.60f, .89f, 1, 1} : unity::Color{1, .96f, .85f, 1});
+    text->SetColor(kFleetTimerColor);
     label = il2cpp::GcHandle::Strong(text);
     object->SetActive(true);
     return bool(label);
@@ -225,7 +225,7 @@ struct Line {
       if (!unity::Alive(text))
         return false;
       const auto seconds = system_buffs::AbilitySeconds(left);
-      caption.Write(*text, seconds);
+      caption.Write(*text, seconds, " ");
       next = now + NextChange(left, caption.seconds == seconds && offset == y);
     }
     if (offset != y)

@@ -188,17 +188,17 @@ constexpr int64_t AbilitySeconds(int64_t ticks)
 
 // Use the same units on both rows. Round up partial minutes and hours so
 // a running timer never reads as expired.
-inline std::string Countdown(int64_t seconds)
+inline std::string Countdown(int64_t seconds, std::string_view separator = {})
 {
   if (seconds <= 0)
     return {};
   if (seconds < 3600)
-    return std::format("{}m{:02}s", seconds / 60, seconds % 60);
+    return std::format("{}m{}{:02}s", seconds / 60, separator, seconds % 60);
   const auto minutes = 1 + (seconds - 1) / 60;
   if (minutes < 24 * 60)
-    return std::format("{}h{:02}m", minutes / 60, minutes % 60);
+    return std::format("{}h{}{:02}m", minutes / 60, separator, minutes % 60);
   const auto hours = 1 + (minutes - 1) / 60;
-  return std::format("{}d{:02}h", hours / 24, hours % 24);
+  return std::format("{}d{}{:02}h", hours / 24, separator, hours % 24);
 }
 
 // The action panel can disappear behind a target. Continue only timers we

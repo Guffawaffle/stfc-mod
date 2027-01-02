@@ -150,7 +150,7 @@ unity::GameObject* OpcCreateHighlight(unity::Transform* body)
 
 bool OpcConfigureLabel(unity::TextMeshProUGUI* label)
 {
-  return label->TryCall<"set_fontSize", void(float)>(18.0f)
+  return label->TryCall<"set_fontSize", void(float)>(dock_timer::kFleetTimerFontSize)
          && label->TryCall<"set_alignment", void(unity::TMP_Text::Alignment)>(unity::TMP_Text::Alignment::Center)
          && label->TryCall<"set_raycastTarget", void(bool)>(false);
 }
@@ -302,7 +302,7 @@ bool OpcRenderCard(unity::Transform* timer, const std::string& display)
   const bool same_object = previous != appearances.end() && previous->second.Matches(rect);
   if ((!same_object
        && (!PlaceFleetLabel(rect, {0.5f, 0.5f}, {0.5f, 0.5f}, {190, 26}, {7.6f, -39})
-           || !label->TryCall<"set_color", void(unity::Color)>(unity::Color{0.82f, 0.91f, 0.96f, 1})))
+           || !label->TryCall<"set_color", void(unity::Color)>(dock_timer::kFleetTimerColor)))
       || !OpcText(label, display)) {
     appearances.erase(timer);
     OpcShow(timer, kOpcCardLabel, false);
