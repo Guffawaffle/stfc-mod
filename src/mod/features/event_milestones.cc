@@ -346,20 +346,6 @@ const std::optional<milestones::Standing>& EventRead::Standing()
 std::optional<milestones::Standing> ReadTrackedStanding(EventModel* event)
 { return EventRead(event).Standing(); }
 
-std::optional<milestones::Progress> ReadMilestones(GenericRewardContext* context, bool log)
-{
-  // Claim All carries a list. Only a single event with its own TournamentManager claim is unambiguous.
-  auto* data  = context ? context->ClaimData() : nullptr;
-  auto* event = data ? data->As<EventModel>() : nullptr;
-  auto* owner = event ? context->TournamentOwner() : nullptr;
-  if (!unity::Alive(owner) || !event->HasVisibleMilestones())
-    return {};
-  const auto claimed  = owner->ClaimedMilestoneCount();
-  EventRead  read(event);
-  const auto standing = ReadStanding(read, claimed, log);
-  return standing ? milestones::Resolve(*standing, claimed) : std::nullopt;
-}
-
 std::string MilestoneText(const milestones::Progress& progress)
 {
   const auto milestone = progress.first == progress.reached
@@ -402,6 +388,7 @@ bool ShowMilestones(unity::Transform* parent, MilestoneRow& row, unity::TMP_Text
 }
 
 void ObserveTrackerRewards(GenericRewardContext* context);
+std::optional<milestones::Progress> ObserveRewardPage(GenericRewardContext* context, const Config& config);
 
 void AnimatedRewardsScreenViewController_SetNextRewardVisuals_Hook(auto                                 original,
                                                                    AnimatedRewardsScreenViewController* _this)
@@ -413,8 +400,9 @@ void AnimatedRewardsScreenViewController_SetNextRewardVisuals_Hook(auto         
   // Clear a reused page before any early return. The native Remaining value counts other events.
   ClearMilestoneRow(_this, false);
   const auto& config = Config::Get();
-  if (config.ui.show_event_tracker)
-    ObserveTrackerRewards(_this->CanvasContext());
+  const auto  progress = config.ui.show_event_tracker || config.ui.show_event_milestones
+                             ? ObserveRewardPage(_this->CanvasContext(), config)
+                             : std::nullopt;
   const bool log = config.diagnostics.event_milestones;
   if (!config.ui.show_event_milestones) {
     if (log)
@@ -423,7 +411,6 @@ void AnimatedRewardsScreenViewController_SetNextRewardVisuals_Hook(auto         
   }
   auto*      component = _this->As<unity::Component>();
   auto*      parent    = component ? component->transform() : nullptr;
-  const auto progress  = ReadMilestones(_this->CanvasContext(), log);
   if (!progress || !parent) {
     if (log)
       spdlog::info("[EventMilestones] skipped progress_available={} screen_available={}", progress.has_value(),
@@ -1212,6 +1199,36 @@ void ObserveTrackerRewards(GenericRewardContext* context)
   VisitTrackerRewards(context, [](EventModel* event) { UpdateFollow(event); });
 }
 
+std::optional<milestones::Progress> ObserveRewardPage(GenericRewardContext* context, const Config& config)
+{
+  if (config.ui.show_event_tracker)
+    ObserveTrackerRewards(context);
+  auto&      claims  = event_tracker_state.service_claims;
+  const bool capture = config.ui.show_event_tracker && claims.AwaitingPage();
+  if (!config.ui.show_event_milestones && !capture)
+    return {};
+
+  // Claim All carries a list. Only a single event with its own TournamentManager claim is unambiguous.
+  auto* data  = context ? context->ClaimData() : nullptr;
+  auto* event = data ? data->As<EventModel>() : nullptr;
+  auto* owner = event ? context->TournamentOwner() : nullptr;
+  if (!unity::Alive(owner) || !event->HasVisibleMilestones())
+    return {};
+  const auto claimed = owner->ClaimedMilestoneCount();
+  EventRead  read(event);
+  const auto standing = ReadStanding(read, claimed, config.diagnostics.event_milestones);
+  const auto page     = standing ? milestones::Resolve(*standing, claimed) : std::nullopt;
+  if (capture && page && page->reached == page->total) {
+    const auto key   = read.NativeId();
+    const auto start = read.Start();
+    const auto end   = read.End();
+    if (key && start && end)
+      claims.RecordPage(*key, read.Id(), start.value.Ticks(), end.value.Ticks(),
+                        CardTrackLabel(event, event_list::Category(event)), *page);
+  }
+  return page;
+}
+
 void LogTrackerClaim(const event_follow::Round& round, const char* source, const char* result)
 {
   if (Config::Get().diagnostics.event_milestones)
@@ -1230,31 +1247,31 @@ bool ConfirmTrackerClaim(event_follow::Round& round, const event_follow::FinalCl
   return true;
 }
 
-// A service success can outlive the popup. Verify collection on the same cached
-// occurrence without refreshing unrelated scores or retiring a row on a read failure.
-bool CheckTrackerClaim(event_follow::Round& round, const event_follow::FinalClaim& request, bool retry)
+// A service success can outlive the popup. Recheck the identity and final score
+// before using either the cached collection state or the matching reward page.
+bool CheckTrackerClaim(event_follow::Round& round, const event_refresh::Claims::Request& request)
 {
   using event_tracker_cache::Lookup;
   if (!event_tracker_state.Wants(round.id))
     return true;
-  const auto* source = retry ? "service-retry" : "service";
+  const auto* source = request.retry ? "service-retry" : "service";
   auto* event = event_tracker_cache::Existing().FindRound(round.id, round.start, round.row.end, round.row.details_id,
-                                                          retry ? Lookup::Scoring : Lookup::Details);
+                                                          request.retry ? Lookup::Scoring : Lookup::Details);
   if (!event || CardTrackLabel(event, event_list::Category(event)) != round.row.type) {
     LogTrackerClaim(round, source, "no-match");
     return false;
   }
   const auto standing = ReadTrackedStanding(event);
-  if (!standing || !event_follow::FinalClaim::AtFinal(*standing, request.total)) {
+  if (!standing || !event_follow::FinalClaim::AtFinal(*standing, request.claim.total)) {
     LogTrackerClaim(round, source, "no-final-score");
     return false;
   }
   const auto reward = TrackerReward(event, *standing);
-  if (reward != FinalReward::Claimed) {
+  if (!request.Confirms(reward)) {
     LogTrackerClaim(round, source, reward == FinalReward::Ready ? "ready" : "unknown");
     return false;
   }
-  return ConfirmTrackerClaim(round, request, source);
+  return ConfirmTrackerClaim(round, request.claim, reward == FinalReward::Claimed ? source : "service-page");
 }
 
 void ObserveTrackerClaim(GenericRewardContext* context, GenericRewardContext::DataStatus status)

@@ -71,13 +71,25 @@ struct Queue {
 // submitted final round by value. Only a success can schedule a local model read.
 class Claims
 {
+public:
   struct Request {
     event_follow::FinalClaim         claim;
     int64_t                          end;
     std::string_view                 type;
     std::optional<Clock::time_point> due;
     bool                             retry = false;
+    bool                             final_page = false;
+
+    // Only called after service success and a fresh check of this exact round.
+    // A matching reward page can corroborate success while the list is undecided.
+    bool Confirms(event_follow::FinalReward cached) const
+    {
+      using event_follow::FinalReward;
+      return cached == FinalReward::Claimed || (final_page && cached == FinalReward::Unknown);
+    }
   };
+
+private:
   std::vector<Request>             requests;
   std::optional<Clock::time_point> next;
 
@@ -131,6 +143,21 @@ public:
     }
   }
 
+  bool AwaitingPage() const
+  { return !requests.empty(); }
+
+  // The game can draw the reward before the success notification. A page is
+  // evidence for an existing request only. It never schedules a check itself.
+  void RecordPage(int64_t key, std::string_view id, int64_t start, int64_t end, std::string_view type,
+                  const event_milestones::Progress& page)
+  {
+    for (auto& r : requests) {
+      if (r.claim.details_id == key && r.claim.id == id && r.claim.start == start && r.end == end && r.type == type
+          && event_follow::FinalClaim::AtFinal(page, r.claim.total))
+        r.final_page = true;
+    }
+  }
+
   bool Pending() const
   { return next.has_value(); }
 
@@ -146,7 +173,7 @@ public:
         auto* round = Target(rounds, r.claim.details_id, now);
         if (!round || !r.claim.Matches(*round, now) || round->row.end != r.end || round->row.type != r.type)
           continue;
-        if (check(*round, r.claim, r.retry) || r.retry)
+        if (check(*round, std::as_const(r)) || r.retry)
           continue;
         // The success callback can run before the manager publishes the updated model.
         r.retry = true;

@@ -48,11 +48,11 @@ static void ClaimChecks()
   claims.Success(-42, t);
   claims.Success(17, t);
   int        reads  = 0;
-  const auto verify = [&](Round& round, const FinalClaim& claim, bool retry) {
+  const auto verify = [&](Round& round, const Claims::Request& request) {
     ++reads;
-    if (round.id == "pass" && !retry)
+    if (round.id == "pass" && !request.retry)
       return false;
-    return claim.Confirm(round, t);
+    return request.claim.Confirm(round, t);
   };
   claims.Refresh(rounds, t, verify);
   assert(reads == 2 && claims.Pending() && rounds[0].row.reward == FinalReward::Claimed);
@@ -76,6 +76,46 @@ static void ClaimChecks()
   assert(reads == 5 && rounds[0].row.reward == FinalReward::Claimed && rounds[1].row.reward == FinalReward::Ready);
   claims.Refresh(rounds, t + 250ms, verify);
   assert(reads == 6 && !claims.Pending() && rounds[1].row.reward == FinalReward::Claimed);
+
+  // Season Pass on macOS: submission, a 1–4 of 4 reward page, service success,
+  // then a still-undecided list. Neither the page nor a full score alone is a receipt.
+  const auto page      = *event_milestones::Resolve({4, 4, 0}, 4);
+  const auto record    = [&] { claims.RecordPage(17, "pass", 100, 200, "BP", page); };
+  const auto undecided = [&](Round& round, const Claims::Request& request) {
+    assert(!request.Confirms(FinalReward::Ready) && !request.Confirms(FinalReward::Pending));
+    assert(request.Confirms(FinalReward::Claimed));
+    return request.Confirms(FinalReward::Unknown) && request.claim.Confirm(round, t);
+  };
+  rounds = {pass};
+  claims.Begin(rounds, 17, t, score);
+  record();
+  assert(!claims.Pending());
+  claims.Refresh(rounds, t, unexpected);
+  assert(rounds[0].row.reward == FinalReward::Ready);
+  claims.Success(17, t + 330ms);
+  claims.Refresh(rounds, t + 330ms, undecided);
+  assert(!claims.Pending() && rounds[0].row.reward == FinalReward::Claimed);
+
+  // A new submission clears old page evidence. No partial page, other event,
+  // reused ID, changed schedule or differing tier count may confirm this one.
+  rounds = {pass};
+  claims.Begin(rounds, 17, t, score);
+  record();
+  claims.Begin(rounds, 17, t, score);
+  claims.RecordPage(-42, "pass", 100, 200, "BP", page);
+  claims.RecordPage(17, "other", 100, 200, "BP", page);
+  claims.RecordPage(17, "pass", 101, 200, "BP", page);
+  claims.RecordPage(17, "pass", 100, 201, "BP", page);
+  claims.RecordPage(17, "pass", 100, 200, "SMS", page);
+  claims.RecordPage(17, "pass", 100, 200, "BP", *event_milestones::Resolve({2, 4, 1}, 2));
+  claims.RecordPage(17, "pass", 100, 200, "BP", *event_milestones::Resolve({2, 2, 0}, 2));
+  claims.Success(17, t);
+  claims.Refresh(rounds, t, undecided);
+  assert(claims.Pending() && rounds[0].row.reward == FinalReward::Ready);
+  // Next can draw the last tier between the service callback and its retry.
+  claims.RecordPage(17, "pass", 100, 200, "BP", *event_milestones::Resolve({4, 4, 0}, 1));
+  claims.Refresh(rounds, t + 250ms, undecided);
+  assert(!claims.Pending() && rounds[0].row.reward == FinalReward::Claimed);
 
   // An expired, replaced, already confirmed or ambiguous target never reaches the cache.
   const auto cancel = [&](auto change) {
