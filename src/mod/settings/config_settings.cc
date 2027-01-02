@@ -1035,6 +1035,9 @@ void RegisterConfigSettings(PageCatalog& catalog)
   BOOL("travel", ui, ship_buff_tracker, "Manage Ship buffs", system_trackers, Live,
        "Show the selected ship's buffs and active ability timers, including Seek and Destroy, in System view. "
        "Mantis and Beam Amplifier timers have separate switches.");
+  BOOL("travel", ui, ship_ability_cooldowns, "Ship ability cooldowns", system_trackers, Live,
+       "Show blue countdowns below the selected ship's buffs in System view. When a cooldown ends, other "
+       "requirements may still apply.");
   BOOL("travel", ui, mantis_buff_tracker, "Mantis buff tracker", system_trackers, Live,
        "Show bonus attacks, critical chance and critical damage timers for the selected Mantis in System view. "
        "Click a buff icon for details.");

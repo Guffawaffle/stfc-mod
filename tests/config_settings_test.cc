@@ -904,7 +904,8 @@ int main()
   Enable("Hotkeys");
   Enable("UiScale");
   Enable("HyperthermicDecay");
-  for (const char* key : {"ui.hyperthermic_decay_tracker", "ui.mantis_buff_tracker", "ui.ship_buff_tracker"}) {
+  for (const char* key : {"ui.hyperthermic_decay_tracker", "ui.mantis_buff_tracker", "ui.ship_buff_tracker",
+                          "ui.ship_ability_cooldowns"}) {
     auto* tracker = Find<BooleanSetting>(catalog, key);
     features.back().frame_ready = false;
     Check(tracker && !tracker->Observe().state.known(), "System trackers require frame delivery");

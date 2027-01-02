@@ -366,7 +366,8 @@ void MantisBuffs()
         "Each effect keeps the matching ACT symbol regardless of native list order");
   Check(Caption(attacks, false) == "+1" && Caption(chance, false) == "CC" && Caption(damage, false) == "CD",
         "Each timer stays identifiable while the hostile label font is unavailable");
-  Check(Countdown(300) == "5:00" && Countdown(61) == "1:01" && Countdown(9) == "0:09", "Countdown uses minutes");
+  Check(Countdown(300) == "5m00s" && Countdown(61) == "1m01s" && Countdown(9) == "0m09s",
+        "Mantis timers use the same minute and second units as other ship timers");
 
   auto partial = buffs;
   partial[1].value = std::numeric_limits<double>::quiet_NaN();
@@ -5506,8 +5507,35 @@ static void SystemHudAlerts()
             && abilities.entries[2].type == 96001 && !abilities.entries[2].debuff.has_value(),
         "matching panel order and debuffs survive overlap with the selected fleet");
   Check(system_buffs::AbilitySeconds(1) == 1 && system_buffs::AbilitySeconds(-5) == 0
-            && system_buffs::Countdown(system_buffs::AbilitySeconds(6'590'000'000LL)) == "10:59",
+            && system_buffs::Countdown(system_buffs::AbilitySeconds(6'590'000'000LL)) == "10m59s",
         "native ability countdown rounds up and expires cleanly");
+  Check(system_buffs::Countdown(-1).empty() && system_buffs::Countdown(0).empty()
+            && system_buffs::Countdown(1) == "0m01s" && system_buffs::Countdown(3599) == "59m59s"
+            && system_buffs::Countdown(3600) == "1h00m" && system_buffs::Countdown(3601) == "1h01m"
+            && system_buffs::Countdown(140 * 60 + 50) == "2h21m" && system_buffs::Countdown(137 * 60 + 50) == "2h18m"
+            && system_buffs::Countdown(86'400) == "1d00h",
+        "buffs and cooldowns stay compact and use the same rounding at the hour boundary");
+  system_buffs::Cooldowns cooldowns;
+  const auto sampled = system_buffs::Cooldowns::Clock::time_point{};
+  Check(cooldowns.Begin(21, false, sampled) && cooldowns.Add(11, 0, 10'000'001, false)
+            && !cooldowns.Add(11, 1, 30'000'000, false) && cooldowns.Add(12, 2, 35'000'000, false)
+            && !cooldowns.Add(0, 3, 1, false) && !cooldowns.Add(13, 4, 0, false)
+            && !cooldowns.Add(14, 5, -1, false) && !cooldowns.Add(15, 6, 20'000'000, true)
+            && cooldowns.entries.size() == 2,
+        "only finite positive timers appear once per ability");
+  Check(!cooldowns.Begin(21, true, sampled + 1s) && cooldowns.entries.front().remaining == 1
+            && !cooldowns.Begin(21, true, sampled + 2s) && cooldowns.entries.size() == 1
+            && cooldowns.entries.front().slot == 2 && cooldowns.entries.front().remaining == 15'000'000
+            && !cooldowns.Begin(21, true, sampled + 3500ms) && cooldowns.entries.empty(),
+        "targeting counts down each verified timer to its own deadline");
+  Check(cooldowns.Begin(21, false, sampled) && cooldowns.Add(11, 0, 50'000'000, false)
+            && !cooldowns.Begin(22, true, sampled + 1s) && cooldowns.entries.empty()
+            && cooldowns.Begin(22, false, sampled + 2s) && cooldowns.Add(11, 0, 50'000'000, false)
+            && !cooldowns.Begin({}, false, sampled + 3s) && cooldowns.entries.empty(),
+        "switching ships or losing identity cancels held cooldowns");
+  Check(cooldowns.Begin(22, false, sampled) && cooldowns.Add(11, 0, 50'000'000, false)
+            && cooldowns.Begin(22, false, sampled + 1s) && cooldowns.entries.empty(),
+        "a fresh empty sample clears a cooldown early");
   system_buffs::AbilityLayout placement;
   Check(placement.Height() == 0 && placement.Add(48, 70).x == 0 && placement.Add(48, 48).x == 52
             && placement.Height() == 74 && placement.Add(400, 52).y == 74 && placement.Height() == 130
@@ -5532,9 +5560,12 @@ static void SystemHudAlerts()
       toml::parse(
           "[ui]\nnotify_wave_defense_start=true\nship_buff_tracker=false\n[audio]\nalert_wave_defense_start='alarm'"),
       effective, false);
-  Check(settings->ui.notify_wave_defense_start && !settings->ui.ship_buff_tracker
+  Check(settings->ui.notify_wave_defense_start && !settings->ui.ship_buff_tracker && settings->ui.ship_ability_cooldowns
             && settings->audio.alert_wave_defense_start.sound == NotificationSound::kAlarm,
         "Wave and Manage Ship settings");
+  const auto hidden = Config::Parse(toml::parse("[ui]\nship_ability_cooldowns=false"), effective, false);
+  Check(hidden->ui.ship_buff_tracker && !hidden->ui.ship_ability_cooldowns,
+        "ability cooldowns can be hidden independently of active buffs");
 }
 
 int main()

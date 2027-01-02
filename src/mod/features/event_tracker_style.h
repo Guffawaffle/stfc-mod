@@ -603,6 +603,17 @@ struct TrackerPin {
   static constexpr float DrawerRight(float observed, float scale)
   { return std::min(observed, -14.f * scale); }
 
+  static constexpr float TopOffset(float panelBottom = 0)
+  { return std::min(-40.f, panelBottom - 8.f); }
+
+  constexpr float Top(float offset) const
+  { return bottom + offset * scale; }
+
+  // Card artwork starts inside the root. Match that edge without following
+  // page controls or moving the timers as the tracker folds.
+  constexpr float BuffTop(float offset, EventTrackerStyle style) const
+  { return Top(offset - (IsCardStyle(style) ? kPadding : 0.f)); }
+
   // Reserve the expanded artwork even while folded so targeting and folding never shift the timers.
   constexpr float BuffRight(float crest = 0) const
   { return right - (kDrawerInset + kWidth + crest + 22) * scale; }

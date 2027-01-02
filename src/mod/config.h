@@ -414,6 +414,7 @@ public:
     bool hyperthermic_decay_tracker = true;
     bool mantis_buff_tracker        = true;
     bool           ship_buff_tracker          = true;
+    bool           ship_ability_cooldowns     = true;
     // The optional private native product reads this live, including teardown.
     bool battle_log_summary_preview = true;
 

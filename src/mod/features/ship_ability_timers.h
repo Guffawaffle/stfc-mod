@@ -1,6 +1,7 @@
 #pragma once
 
 #include "features/settings_dialog.h"
+#include "features/ship_timer_caption.h"
 #include "features/system_buffs.h"
 #include "game/hyperthermic_decay.h"
 
@@ -23,7 +24,7 @@ class AbilityIcon
   il2cpp::GcHandle root_, rect_, prefab_, view_, countdown_, tooltip_;
   View::Binding    binding_;
   unity::Vector2   size_{};
-  int64_t          seconds_{};
+  TimerCaption     caption_;
   struct Placement {
     float x, y, scale;
     bool  operator==(const Placement&) const = default;
@@ -124,15 +125,15 @@ public:
     if (caption && !unity::Alive(countdown_.Get()) && font) {
       auto* label = AddDialogText(mount, "BuffDetail", font, 16, {size_.x + 4, 20}, {0, -size_.y / 2 - 12},
                                   unity::TMP_Text::Alignment::Center);
-      countdown_  = il2cpp::GcHandle::Strong(label);
-      seconds_    = 0;
+      countdown_ = il2cpp::GcHandle::Strong(label);
+      caption_   = {};
+      if (label)
+        TimerCaption::Configure(*label);
     }
-    const auto seconds = caption ? item.seconds : 0;
-    if (seconds != seconds_ && unity::Alive(countdown_.Get())) {
-      countdown_.Get<unity::TMP_Text>()->SetText(seconds ? system_buffs::Countdown(seconds) : "");
-      seconds_ = seconds;
-    }
-    return view->isActiveAndEnabled() && (!caption || (unity::Alive(countdown_.Get()) && seconds_ == seconds));
+    auto* label = countdown_.Get<unity::TMP_Text>();
+    if (unity::Alive(label))
+      caption_.Write(*label, caption ? item.seconds : 0);
+    return view->isActiveAndEnabled() && (!caption || unity::Alive(label));
   }
 };
 } // namespace hyperthermic_decay_hud

@@ -118,9 +118,6 @@ inline std::string Caption(size_t slot, bool hostile_font)
   return hostile_font ? effect.symbol : effect.fallback;
 }
 
-inline std::string Countdown(int64_t seconds)
-{ return std::format("{}:{:02}", seconds / 60, seconds % 60); }
-
 // Observe consecutive ScreenManager.Update intervals, including the one that starts
 // with a tagged sample. Report three frames later so the logger is outside that window.
 struct FrameWindow {
@@ -188,6 +185,61 @@ template <typename Type> struct AbilityTypes {
 
 constexpr int64_t AbilitySeconds(int64_t ticks)
 { return ticks > 0 ? 1 + (ticks - 1) / 10'000'000 : 0; }
+
+// Use the same units on both rows. Round up partial minutes and hours so
+// a running timer never reads as expired.
+inline std::string Countdown(int64_t seconds)
+{
+  if (seconds <= 0)
+    return {};
+  if (seconds < 3600)
+    return std::format("{}m{:02}s", seconds / 60, seconds % 60);
+  const auto minutes = 1 + (seconds - 1) / 60;
+  if (minutes < 24 * 60)
+    return std::format("{}h{:02}m", minutes / 60, minutes % 60);
+  const auto hours = 1 + (minutes - 1) / 60;
+  return std::format("{}d{:02}h", hours / 24, hours % 24);
+}
+
+// The action panel can disappear behind a target. Continue only timers we
+// actually saw for this ship, using the last reading as an upper bound.
+struct Cooldowns {
+  using Clock = std::chrono::steady_clock;
+  using Ticks = std::chrono::duration<int64_t, std::ratio<1, 10'000'000>>;
+  struct Entry {
+    int64_t ability;
+    size_t  slot;
+    int64_t remaining;
+  };
+  std::vector<Entry>     entries;
+  std::optional<int64_t> ship;
+  Clock::time_point      sampled{};
+
+  // Return true when the caller should take a fresh action panel snapshot.
+  bool Begin(std::optional<int64_t> selected, bool targeting, Clock::time_point now)
+  {
+    if (!selected || ship != selected || !targeting)
+      entries.clear();
+    else {
+      const auto elapsed = std::chrono::duration_cast<Ticks>(now - sampled).count();
+      for (auto& entry : entries)
+        entry.remaining -= elapsed;
+      std::erase_if(entries, [](const auto& entry) { return entry.remaining <= 0; });
+    }
+    ship    = selected;
+    sampled = now;
+    return selected.has_value() && !targeting;
+  }
+
+  bool Add(int64_t ability, size_t slot, int64_t remaining, bool infinite)
+  {
+    if (!ship || ability <= 0 || infinite || remaining <= 0
+        || std::ranges::find(entries, ability, &Entry::ability) != entries.end())
+      return false;
+    entries.push_back({ability, slot, remaining});
+    return true;
+  }
+};
 
 // Right-to-left, wrapping at the width of eight normal HUD icons. A missing
 // template takes no space, and automatic buffs move up when the timers expire.

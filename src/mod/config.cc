@@ -1320,6 +1320,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("ui", "hyperthermic_decay_tracker", u.hyperthermic_decay_tracker);
   r.Read("ui", "mantis_buff_tracker", u.mantis_buff_tracker);
   r.Read("ui", "ship_buff_tracker", u.ship_buff_tracker);
+  r.Read("ui", "ship_ability_cooldowns", u.ship_ability_cooldowns);
   r.Read("ui", "auto_open_bulk_claim_flyout", u.auto_open_bulk_claim_flyout);
   r.Read("ui", "show_refinery_pulls", u.show_refinery_pulls);
   u.daily_bulk_claim_factions = ReadFactions(r);
