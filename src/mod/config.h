@@ -158,6 +158,7 @@ public:
     bool basecardhooks              = true;
     bool battlelogsummaryhooks      = true;
     bool bufffixhooks               = true;
+    bool docktimerhooks             = true;
     bool cargoformathooks           = true;
     bool chatpatches                = true;
     bool chattitledisplayhooks      = true;
@@ -251,6 +252,7 @@ public:
     bool hook_failures    = true;
     bool hook_activity    = false;
     bool system_buffs     = false;
+    bool dock_timers      = false;
   } diagnostics;
 
   struct Graphics {
@@ -415,6 +417,8 @@ public:
     bool mantis_buff_tracker        = true;
     bool           ship_buff_tracker          = true;
     bool           ship_ability_cooldowns     = true;
+    bool           ship_dock_buffs            = false;
+    bool           ship_dock_cooldowns        = false;
     // The optional private native product reads this live, including teardown.
     bool battle_log_summary_preview = true;
 

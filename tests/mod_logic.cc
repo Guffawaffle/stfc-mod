@@ -22,6 +22,7 @@
 #include "features/ship_shortcut_hint.h"
 #include "features/store_input.h"
 #include "features/system_buffs.h"
+#include "features/dock_timer_state.h"
 #include "features/system_timer_schedule.h"
 #include "features/toast_text.h"
 #include "game/app.h"
@@ -116,6 +117,83 @@ void ShipHints()
   Shortcut::Set(std::move(custom));
   Check(Shortcut::Hint(ship_hint(Action::kSelectShip7)) == "^F8",
         "Gapped ship hint must use the actual custom binding, not a hardcoded number");
+}
+
+void DockTimerObserver()
+{
+  using namespace dock_timer;
+  Pending queue;
+  Dock a, b;
+  a.Bind({0, 101, 201});
+  b.Bind({1, 102, 202});
+  for (int i = 0; i < 10000; ++i) {
+    auto idle = Reads(queue.Take(), a, false);
+    Check(!idle.cooldowns && !idle.effects && !idle.automatic, "Quiet dock frames do no discovery");
+  }
+  queue.Mark(Panel);
+  queue.Mark(Selection);
+  auto selected = Reads(queue.Take(), a, false);
+  Check(!selected.cooldowns && !selected.effects && !selected.automatic, "Selection alone preserves the prior sample");
+  queue.Status(101);
+  queue.Status(101);
+  auto batch = queue.Take();
+  Check(Reads(batch, a, false).effects && !Reads(batch, b, false).effects, "Repeated fleet events coalesce by owner");
+  queue.Status(101);
+  queue.Status(102);
+  queue.Mark(Skills);
+  batch = queue.Take();
+  Check(Reads(batch, a, false).effects && Reads(batch, b, false).effects && !batch.ForFleet(103)
+            && Reads(batch, b, false).cooldowns &&
+            !queue.Take().signals, "A skills batch and changes for two owners survive coalescing");
+  queue.Status(0);
+  Check(queue.Take().ForFleet(103), "An unknown sender invalidates every owner");
+  const auto view = Reads({Views}, b, false);
+  Check(!view.cooldowns && !view.effects && !view.automatic, "Rebinding a widget needs no timer reads");
+  auto buffs = Reads({Buffs}, a, false);
+  Check(buffs.automatic && !buffs.cooldowns && !buffs.effects, "A buff batch leaves cooldown discovery idle");
+  Entries timers;
+  Add(timers, 9, 300);
+  Add(timers, 2, 600);
+  Add(timers, 9, 900);
+  Check(timers == Entries{{2, 600}, {9, 300}}, "Merge uses the manager deadline ahead of a legacy duplicate");
+  Sample panel{timers, true};
+  Check(a.cooldowns.Publish(timers, true) && !a.cooldowns.Publish(timers, true) &&
+            std::string_view(Compare(a.cooldowns, panel, 100)) == "match", "Repeated deadlines are unchanged");
+  Check(a.cooldowns.Publish({{2, 600}, {9, 900}}, true) &&
+            std::string_view(Compare(a.cooldowns, panel, 100)) == "different", "In-place renewal changes the deadline");
+  Check(a.cooldowns.Publish({}, false) && a.cooldowns.entries.size() == 2 &&
+            std::string_view(Compare(a.cooldowns, panel, 100)) == "unknown", "Unavailable data does not prove removal");
+  a.cooldowns.Publish({}, true);
+  Check(!Reads({CooldownEnd}, a, false).cooldowns && Reads({CooldownEnd}, b, false).cooldowns &&
+            std::string_view(Compare(a.cooldowns, panel, 100)) == "appeared" &&
+            std::string_view(Compare(panel, a.cooldowns, 700)) == "elapsed", "Separate first appearance from expiry");
+  a.abilities = {77};
+  a.selectedBefore = true;
+  a.effects = panel;
+  a.cooldowns.Publish({{2, 450}}, true);
+  a.automatic.Publish({{15, 550}}, true);
+  const auto rows = Rows(a, {true, true}, 100);
+  Check(!rows.front().SameIcon(rows[1]) && rows.front().SameIcon({Kind::Cooldown, {2, 900}})
+            && !rows.front().SameIcon({Kind::Cooldown, {9, 450}}),
+        "Artwork is keyed by timer kind and type, independent of renewed deadlines");
+  Check(IconKey("status_{0}", 4) == "status_4" && IconKey("buff/{0}/icon", 3592496735) == "buff/3592496735/icon"
+            && IconKey("status_{0}", 0).empty() && IconKey("", 4).empty() && IconKey("bad_{0}_{1}", 4).empty(),
+        "Only complete numeric image keys reach the loader, including large automatic buff art IDs");
+  Check(rows.size() == 4 && rows.front().kind == Kind::Cooldown && rows[1].kind == Kind::Effect
+            && rows.back().kind == Kind::Automatic, "All four timers stack and overlapping numeric IDs stay distinct");
+  Check(Rows(a, {true, false}, 100).size() == 3 && Rows(a, {false, true}, 100).size() == 1
+            && Rows(a, {false, false, false, true}, 100).empty(), "Both displays and logging are independent");
+  Check(Rows(a, {true, true}, 450).size() == 2 && Rows(a, {true, true}, 600).empty(),
+        "Expired rows compact without a model update");
+  Check(Bottom(false, false) == 15 && Bottom(true, false) == 25 && Bottom(false, true) == 47
+            && Bottom(true, true) == 57, "Stacks clear the selected ship and the optional OPC row");
+  constexpr int64_t sec = 10'000'000;
+  Check(NextChange(0) == 0 && NextChange(1) == 1 && NextChange(2*sec+1) == 1 && NextChange(3600*sec) == sec
+            && NextChange(3610*sec) == 10*sec && NextChange(90000*sec) == 3600*sec,
+        "Cached display wakes at the next seconds, minutes or hours boundary");
+  Check(!a.Bind({0, 101, 201}) && a.Bind({0, 101, 222}) && !a.selectedBefore && a.abilities.empty() &&
+            !a.effects.valid && a.effects.entries.empty() && Reads({}, a, true).cooldowns,
+        "A new ship at the same dock cannot inherit timers or selection history");
 }
 
 void HyperthermicDecay()
@@ -5592,6 +5670,7 @@ int main()
   MouseNavigationGestures();
   ShipHints();
   HyperthermicDecay();
+  DockTimerObserver();
   PlayerBuffLookup();
   BuffFrameTimings();
   MantisBuffs();

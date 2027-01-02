@@ -1,6 +1,7 @@
 // [ui] highlight_opc_fleets and fleet_hud_opc_eta restore PLAY's native fleet
 // mining indicators. Both are enabled by default and use the same qualified sample.
 #include "config.h"
+#include "features/dock_timer_views.h"
 #include "features/features.h"
 #include "features/fleet_opc_sample.h"
 
@@ -76,16 +77,20 @@ int64_t OpcNow()
       .count();
 }
 
-void OpcSetActive(unity::GameObject* object, bool show)
+bool OpcSetActive(unity::GameObject* object, bool show)
 {
   if (!object)
-    return;
+    return false;
   const auto active = object->TryCall<"get_activeSelf", bool>();
   if (!active || active.value != show)
     object->SetActive(show);
+  return active && active.value != show;
 }
 void OpcShow(unity::Transform* parent, std::string_view name, bool show)
-{ OpcSetActive(fleet_opc_binding::ChildObject(parent, name), show); }
+{
+  if (OpcSetActive(fleet_opc_binding::ChildObject(parent, name), show) && name == kOpcBacking)
+    dock_timer::ViewsChanged();
+}
 void OpcHideBody(unity::Transform* body)
 {
   OpcShow(body, kOpcHighlight, false);
@@ -282,7 +287,8 @@ bool OpcRenderEta(unity::Transform* body, bool selected, const fleet_opc::Status
     painted.selected = selected;
     painted.safe     = status.safe_on_node;
   }
-  OpcSetActive(backing, true);
+  if (OpcSetActive(backing, true) || !same_objects)
+    dock_timer::ViewsChanged();
   OpcSetActive(label_transform->gameObject(), true);
   return true;
 }
@@ -326,6 +332,7 @@ void OpcRelease(il2cpp::Object* source)
   const auto owner = found->second.owner;
   auto       root  = il2cpp::GcHandle::Strong(found->second.source.Get());
   state.views.erase(found);
+  dock_timer::ViewsChanged();
   if (!state.touched || !root || !unity::Alive(root.Get()))
     return;
   auto* body      = fleet_opc_binding::Body(root.Get<il2cpp::Object>());
@@ -509,6 +516,7 @@ void OpcBind(il2cpp::Object* source, OpcOwner owner)
   if (!weak)
     return;
   state.views.insert_or_assign(source, OpcView{std::move(weak), owner, ++state.generation});
+  dock_timer::ViewsChanged();
   if (!state.updating && (Config::Get().ui.highlight_opc_fleets || Config::Get().ui.fleet_hud_opc_eta)) {
     state.updating = true;
     OpcRefresh(source);
@@ -625,5 +633,37 @@ bool InstallOpcIndicators()
   return Opc().installed;
 }
 } // namespace
+
+std::vector<dock_timer::Tile> dock_timer::FleetTiles()
+{
+  // Snapshot before any Unity calls, which can recursively release a view.
+  std::vector<il2cpp::GcHandle> sources;
+  for (const auto& [_, view] : Opc().views)
+    if (auto* source = view.source.Get())
+      sources.push_back(il2cpp::GcHandle::Strong(source));
+  std::vector<Tile> result;
+  std::vector<FleetLocalViewController*> seen;
+  for (auto& source : sources) {
+    if (!unity::Alive(source.Get()))
+      continue;
+    auto* local = fleet_opc_binding::NearestOwner<FleetLocalViewController>(source.Get<il2cpp::Object>());
+    if (!local || std::ranges::find(seen, local) != seen.end())
+      continue;
+    seen.push_back(local);
+    auto* bar = fleet_opc_binding::Bar(local);
+    if (!bar || bar->fleetPanelController() == local)
+      continue;
+    const auto fleet = fleet_opc_binding::Fleet(local, true);
+    auto* body = fleet_opc_binding::Body(local);
+    if (!fleet || !fleet.value || !body)
+      continue;
+    auto* backing = fleet_opc_binding::ChildObject(body, kOpcBacking);
+    const auto slot = fleet.value->TryCall<"get_Index", int32_t()>();
+    const auto selected = slot ? bar->TryCall<"IsIndexSelected", bool(int32_t)>(slot.value) : il2cpp::CallResult<bool>{};
+    result.push_back({il2cpp::GcHandle::Strong(fleet.value), il2cpp::GcHandle::Strong(body),
+                      selected && selected.value, backing && backing->activeSelf()});
+  }
+  return result;
+}
 
 const Feature kOpcIndicators{"OpcIndicators", &Config::Patches::opcindicatorhooks, InstallOpcIndicators, OpcFrame};

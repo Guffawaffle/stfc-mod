@@ -396,9 +396,14 @@ void OpcIndicatorsConsumerCases(std::string_view mode)
     Require(OpcConfigureBacking(image_pointer) && !backing_image.raycast && backing_image.color.a == .86f,
             "production initial backing setup preserves the source color without intercepting input");
     const auto status = fleet_opc::Evaluate(true, {true, false, 99, 100}, true, 1, true, 0, 1);
+    dock_timer::TakeViewsChanged();
     Require(OpcRenderEta(body_pointer, true, status) && il2cpp::Equals(native_text.text, "<b>SAFE</b>")
                 && eta_label.position.y == 24 && backing.position.y == 25 && native_text.color.b == 1,
             "production selected ETA consumer renders SAFE with its source layout and safe color");
+    Require(dock_timer::TakeViewsChanged() && !dock_timer::TakeViewsChanged(),
+            "A new OPC surface signals one dock stack layout change");
+    Require(OpcRenderEta(body_pointer, true, status) && !dock_timer::TakeViewsChanged(),
+            "Normal OPC refreshes do not schedule dock reads");
     Require(OpcRenderEta(body_pointer, false, fleet_opc::Evaluate(true, {true, true, 101, 100}, true, 1, true, 0, 1))
                 && il2cpp::Equals(native_text.text, "<b>OPC</b>") && eta_label.position.y == 14,
             "production ordinary tile renders OPC and changes selected layout without rebuilding the model");
@@ -408,6 +413,7 @@ void OpcIndicatorsConsumerCases(std::string_view mode)
     opc_native_text_failure = true;
     Require(!OpcRenderEta(body_pointer, false, status) && !eta_label.object->active && !backing.object->active,
             "contained native text failure leaves both ETA surfaces hidden and reports setup failure");
+    Require(dock_timer::TakeViewsChanged(), "Hiding the OPC row releases space for the dock stack");
     Require(!OpcRenderCard(timer_pointer, "OPC: 1m") && !card_label.object->active,
             "failed selected card text cannot publish a successful stale card");
     opc_native_text_failure = false;

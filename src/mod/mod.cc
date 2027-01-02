@@ -194,6 +194,7 @@ constexpr const Feature* kFeatures[] = {
     &kSystemShipCounter,
     // hyperthermic_decay.cc
     &kHyperthermicDecay,
+    &kDockTimers,
     // audio.cc
     &kAudio,
     // base_card.cc

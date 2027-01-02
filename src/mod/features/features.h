@@ -124,6 +124,7 @@ extern const Feature kSystemShipCounter;
 
 // hyperthermic_decay.cc: player-wide Beam Amplifiers and selected ship buffs.
 extern const Feature kHyperthermicDecay;
+extern const Feature kDockTimers;
 bool                 RefreshSystemAbilityTooltip(il2cpp::Object* trigger);
 
 // audio.cc

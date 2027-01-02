@@ -1029,6 +1029,8 @@ void RegisterConfigSettings(PageCatalog& catalog)
        "Show player ships known to this client in the viewed system. Ships not received from the server are not "
        "counted.");
   const auto system_trackers = Owner("HyperthermicDecay", true);
+  const auto dock_timers     = Owner("DockTimers", true);
+  const Available dock_rows  = [dock_timers] { return dock_timers() && Installed("OpcIndicators"); };
   BOOL("travel", ui, hyperthermic_decay_tracker, "Hyperthermic Decay tracker", system_trackers, Live,
        "Show native Beam Amplifier countdown rings with hostile levels and contributions in System view. Click a "
        "ring for the game's buff details.");
@@ -1038,6 +1040,12 @@ void RegisterConfigSettings(PageCatalog& catalog)
   BOOL("travel", ui, ship_ability_cooldowns, "Ship ability cooldowns", system_trackers, Live,
        "Show blue countdowns below the selected ship's buffs in System view. When a cooldown ends, other "
        "requirements may still apply.");
+  BOOL("travel", ui, ship_dock_buffs, "Buffs above ships", dock_rows, Live,
+       "Stack timed effects above each ship on the fleet bar, even when another ship is selected. "
+       "The selected ship's System view icons have separate switches.");
+  BOOL("travel", ui, ship_dock_cooldowns, "Cooldowns above ships", dock_rows, Live,
+       "Show blue ability countdowns above each ship on the fleet bar. Other requirements may still apply "
+       "when a cooldown ends.");
   BOOL("travel", ui, mantis_buff_tracker, "Mantis buff tracker", system_trackers, Live,
        "Show bonus attacks, critical chance and critical damage timers for the selected Mantis in System view. "
        "Click a buff icon for details.");
@@ -1651,6 +1659,11 @@ void RegisterConfigSettings(PageCatalog& catalog)
           ACCESS(diagnostics, system_buffs), system_trackers, Timing::Live,
           "Record changes to Beam Amplifiers, Mantis buffs and the selected ship's ability timers.",
           [] { spdlog::info("[Diagnostics] system_buffs={}", Config::Get().diagnostics.system_buffs); });
+  Boolean(catalog, "community_mod.diagnostics", "diagnostics", "dock_timers", "Log dock timers",
+          ACCESS(diagnostics, dock_timers), dock_timers, Timing::Live,
+          "Record timer changes by dock, compare with the selected ship and measure processing time. "
+          "Works with the dock displays turned off.",
+          [] { spdlog::info("[Diagnostics] dock_timers={}", Config::Get().diagnostics.dock_timers); });
 
 #undef BOOL
 #undef FLOAT
