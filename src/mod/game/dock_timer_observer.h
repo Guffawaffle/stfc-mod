@@ -169,12 +169,12 @@ inline bool VisitMetadata(ActivatedAbilityManager* manager, int64_t fleet_id, in
 inline bool VisitTimedBuff(native::BuffData* buff, int64_t now, auto visit)
 {
   const auto expiry = buff->TryExpiryTicks();
-  if (!expiry || !expiry.value || *expiry.value <= now)
+  if (!expiry || !expiry.value)
     return expiry.succeeded;
   const auto expired = buff->TryHasExpired();
-  if (!expired || expired.value)
-    return expired.succeeded;
+  if (!expired)
+    return false;
   const auto id = buff->TryId();
-  return id && visit(id.value, *expiry.value);
+  return id && visit(id.value, expired.value || *expiry.value <= now ? 0 : *expiry.value);
 }
 } // namespace dock_timer_binding

@@ -220,12 +220,29 @@ void DockTimerObserver()
             && !Snapshot(a, {0, 102, 201}, 100).Remaining(77)
             && !Snapshot(a, {0, 101, 202}, 100).Remaining(77),
         "Shared cooldown uses the actual ability, exact owner and an unelapsed deadline");
-  a.cooldowns.Publish({}, false);
-  const auto recover = Reads({Recover}, a, false);
+  Retry startup;
+  for (int i = 0; i < 4; ++i) {
+    startup.Finish(now, false);
+    a.automatic.Publish({}, false, now);
+    now += std::chrono::seconds(5);
+  }
+  Check(!startup.Take(now) && NextRecovery({a}, visible) == Retry::Clock::time_point::max(),
+        "A missing service or feed eventually goes idle");
+  startup.Finish(now, true);
+  a.cooldowns.Publish({}, false, now);
+  Batch recovery{Recover};
+  recovery.at = now + std::chrono::milliseconds(250);
+  Check(NextRecovery({a}, visible) == recovery.at && !Reads({Recover}, a, false).cooldowns
+            && NextRecovery({a}, {true, false}) == Retry::Clock::time_point::max(),
+        "A new cooldown failure gets its own deadline even after startup and buff failures");
+  const auto recover = Reads(recovery, a, false);
   Check(!Snapshot(a, a.owner, 100).Remaining(77) && recover.cooldowns && !recover.automatic && !recover.effects,
         "An invalid cooldown cannot feed the selected HUD and retries without other sources");
-  a.cooldowns.Publish({}, true);
-  Check(!Reads({Recover}, a, false).cooldowns, "Confirmed empty cooldowns stay idle");
+  a.cooldowns.Publish({{2, 450, 77}}, true, recovery.at);
+  Check(Snapshot(a, a.owner, 100).Remaining(77) == 350 && NextRecovery({a}, visible) == Retry::Clock::time_point::max(),
+        "One successful retry repairs a timer without a new activation");
+  a.cooldowns.Publish({}, true, recovery.at);
+  Check(!Reads(recovery, a, false).cooldowns, "Confirmed empty cooldowns stay idle");
 
   Entries automatic;
   Check(std::string_view(Compare({{{11, 500, 0, 45}}, true}, {{{11, 500}}, true}, 100)) == "match",

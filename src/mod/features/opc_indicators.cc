@@ -625,13 +625,16 @@ bool InstallOpcIndicators()
 }
 } // namespace
 
-std::vector<dock_timer::Tile> dock_timer::FleetTiles()
+std::vector<dock_timer::Tile> dock_timer::FleetTiles(bool& complete)
 {
   // Snapshot before any Unity calls, which can recursively release a view.
   std::vector<il2cpp::GcHandle> sources;
   for (const auto& [_, view] : Opc().views)
-    if (auto* source = view.source.Get())
+    if (auto* source = view.source.Get()) {
       sources.push_back(il2cpp::GcHandle::Strong(source));
+      if (!sources.back())
+        complete = false;
+    }
   std::vector<Tile> result;
   std::vector<FleetLocalViewController*> seen;
   for (auto& source : sources) {
@@ -645,14 +648,28 @@ std::vector<dock_timer::Tile> dock_timer::FleetTiles()
     if (!bar || bar->fleetPanelController() == local)
       continue;
     const auto fleet = fleet_opc_binding::Fleet(local, true);
-    auto* body = fleet_opc_binding::Body(local);
-    if (!fleet || !fleet.value || !body)
+    if (!fleet) {
+      complete = false;
       continue;
+    }
+    if (!fleet.value)
+      continue;
+    auto* body = fleet_opc_binding::Body(local);
+    if (!body) {
+      complete = false;
+      continue;
+    }
     auto* backing = fleet_opc_binding::ChildObject(body, kOpcBacking);
     const auto slot = fleet.value->TryCall<"get_Index", int32_t()>();
     const auto selected = slot ? bar->TryCall<"IsIndexSelected", bool(int32_t)>(slot.value) : il2cpp::CallResult<bool>{};
+    if (!selected)
+      complete = false;
     result.push_back({il2cpp::GcHandle::Strong(fleet.value), il2cpp::GcHandle::Strong(body),
                       selected && selected.value, backing && backing->activeSelf()});
+    if (!result.back().fleet || !result.back().body) {
+      result.pop_back();
+      complete = false;
+    }
   }
   return result;
 }

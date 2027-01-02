@@ -152,8 +152,9 @@ Sample NativeBuffs(native::Manager* manager, FleetPlayerData* fleet, int64_t now
   auto root    = manager->ShipBuffs(fleet);
   result.valid = root && game::VisitList<native::BuffData>(root.Get<native::BuffList>(), [&](native::BuffData* buff) {
                    return game::VisitTimedBuff(buff, now, [&](int64_t id, int64_t due) {
-                     if (!hyperthermic_decay::FindBuff(id))
-                       Add(result.entries, id, due);
+                     const bool mantis = system_buffs::MantisSlot(id).has_value();
+                     if (!hyperthermic_decay::FindBuff(id) && (!mantis || fleet->HullId() == system_buffs::kMantisHull))
+                       AddAutomatic(result.entries, {id, due}, mantis, now);
                      return true;
                    });
                  });
@@ -182,7 +183,8 @@ struct Observer {
   Options                  options;
   Hud                      hud;
   bool                     resync{};
-  Retry                    reads, mounts;
+  Retry                    service, mounts;
+  Retry::Clock::time_point recovery{Retry::Clock::time_point::max()};
   Retry::Clock::time_point sampleTime{};
   int64_t                  sampledAt{};
   std::vector<Dock>        docks;
@@ -196,14 +198,6 @@ struct Observer {
   {
     using Ticks = std::chrono::duration<int64_t, std::ratio<1, 10'000'000>>;
     return sampledAt + std::chrono::duration_cast<Ticks>(Retry::Clock::now() - sampleTime).count();
-  }
-
-  bool Complete() const
-  {
-    return std::ranges::all_of(docks, [&](const Dock& dock) {
-      return (!(options.buffs || options.diagnostics) || (dock.effects.valid && dock.automatic.valid))
-             && (!(options.cooldowns || options.diagnostics) || dock.cooldowns.valid);
-    });
   }
 
   bool RefreshRoster(FleetsManager* fleets)
@@ -345,20 +339,20 @@ struct Observer {
         const bool read =
             dock.mapped
             && game::VisitCooldowns(abilities, dock.owner.ship, dock.abilities, now, Collect(next), counts.cooldowns);
-        changed |= dock.cooldowns.Publish(std::move(next), read);
+        changed |= dock.cooldowns.Publish(std::move(next), read, batch.at);
       }
       if (work.effects) {
         ++counts.effects;
         Entries    next, metadata;
         const bool read = game::VisitEffects(abilities, fleet, dock.owner.fleet, now, Collect(next));
         const bool meta = !logging || game::VisitMetadata(abilities, dock.owner.fleet, now, Collect(metadata));
-        changed |= dock.effects.Publish(std::move(next), read);
+        changed |= dock.effects.Publish(std::move(next), read, batch.at);
         changed |= dock.metadata.Publish(std::move(metadata), meta);
       }
       if (work.automatic) {
         Entries    next;
         const bool read = candidates.valid && FilterBuffs(buffs, fleet, records, now, next);
-        changed |= dock.automatic.Publish(std::move(next), read);
+        changed |= dock.automatic.Publish(std::move(next), read, batch.at);
       }
       dock.sampled = true;
       if (changed)
@@ -379,6 +373,7 @@ struct Observer {
     if (resync)
       batch.signals |= Start;
     const auto start  = std::chrono::steady_clock::now();
+    batch.at          = start;
     const auto before = counts;
     ++counts.batches;
     // Moving a stack for OPC or selecting a different ship can use the
@@ -387,8 +382,10 @@ struct Observer {
     const bool update      = !sampledAt || (batch.signals & ~layout);
     const auto unavailable = update ? Read(batch) : std::string_view{};
     resync                 = !unavailable.empty();
-    if (update)
-      reads.Finish(start, !resync && Complete());
+    if (update) {
+      service.Finish(start, !resync);
+      recovery = resync ? Retry::Clock::time_point::max() : NextRecovery(docks, options);
+    }
     if (resync) {
       hud.Clear();
       prior.reset();
@@ -463,7 +460,7 @@ void Frame()
   }
   auto       batch = pending.Take();
   const auto now   = Retry::Clock::now();
-  if (observer.reads.Take(now))
+  if (observer.service.Take(now) || now >= observer.recovery)
     batch.signals |= Recover;
   if (options.Visible() && (TakeViewsChanged() || observer.mounts.Take(now)))
     batch.signals |= Views;

@@ -49,18 +49,22 @@ struct Retry {
   {
     if (complete)
       *this = {};
-    else if (attempt < 3 && due == Clock::time_point::max())
-      due = now + std::chrono::milliseconds(250 << (2 * attempt++));
+    else {
+      Take(now);
+      if (attempt < 3 && due == Clock::time_point::max())
+        due = now + std::chrono::milliseconds(250 << (2 * attempt++));
+    }
   }
 };
 
 // Only scalar identifiers cross the callback boundary. Preserve each changed
 // fleet even when a response updates several of them in the same frame.
 struct Batch {
-  uint32_t                signals{};
-  std::array<int64_t, 10> fleets{};
-  size_t                  count{};
-  bool                    all{};
+  uint32_t                 signals{};
+  std::array<int64_t, 10>  fleets{};
+  size_t                   count{};
+  bool                     all{};
+  Retry::Clock::time_point at{};
 
   void Include(int64_t id)
   {
@@ -146,9 +150,11 @@ inline void AddAutomatic(Entries& entries, Entry entry, bool mantis, int64_t now
 struct Sample {
   Entries entries;
   bool    valid{};
+  Retry   retry{};
 
-  bool Publish(Entries next, bool complete)
+  bool Publish(Entries next, bool complete, Retry::Clock::time_point at = {})
   {
+    retry.Finish(at, complete);
     const bool changed = valid != complete || (complete && entries != next);
     valid              = complete;
     if (complete)
@@ -206,6 +212,20 @@ struct Options {
   Options WithFleetBar(bool installed) const
   { return {buffs && installed, cooldowns && installed, opc && installed, diagnostics}; }
 };
+
+// Keep one wake time on the frame path. Each source owns its retry budget,
+// independent of service startup, other ships, and the other rows on this ship.
+inline Retry::Clock::time_point NextRecovery(const std::vector<Dock>& docks, Options options)
+{
+  auto next = Retry::Clock::time_point::max();
+  for (const auto& dock : docks) {
+    if (options.cooldowns || options.diagnostics)
+      next = std::min(next, dock.cooldowns.retry.due);
+    if (options.buffs || options.diagnostics)
+      next = std::min({next, dock.effects.retry.due, dock.automatic.retry.due});
+  }
+  return next;
+}
 
 enum class Kind { Cooldown, Effect, Automatic };
 struct Row {
@@ -275,14 +295,14 @@ inline Work Reads(const Batch& batch, const Dock& dock, bool fresh)
 {
   auto       mask  = batch.signals;
   bool       all   = fresh || (mask & Start);
-  const bool retry = mask & Recover;
-  return {all || (retry && !dock.cooldowns.valid) || (mask & (Skills | Activation))
+  const auto retry = [&](const Sample& sample) { return (mask & Recover) && batch.at >= sample.retry.due; };
+  return {all || retry(dock.cooldowns) || (mask & (Skills | Activation))
               || ((mask & CooldownEnd) && (!dock.cooldowns.valid || !dock.cooldowns.entries.empty())),
-          all || (retry && !dock.effects.valid) || (mask & Activation) || batch.ForFleet(dock.owner.fleet)
+          all || retry(dock.effects) || (mask & Activation) || batch.ForFleet(dock.owner.fleet)
               || ((mask & EffectEnd)
                   && (!dock.effects.valid || !dock.effects.entries.empty() || !dock.metadata.valid
                       || !dock.metadata.entries.empty())),
-          all || (retry && !dock.automatic.valid) || (mask & (Buffs | Roster)) || batch.ForFleet(dock.owner.fleet)};
+          all || retry(dock.automatic) || (mask & (Buffs | Roster)) || batch.ForFleet(dock.owner.fleet)};
 }
 
 inline const char* Compare(const Sample& prior, const Sample& live, int64_t now)

@@ -20,7 +20,7 @@ inline void              ViewsChanged()
 inline bool TakeViewsChanged()
 { return views_dirty.load(std::memory_order_acquire) && views_dirty.exchange(false); }
 
-std::vector<Tile> FleetTiles();
+std::vector<Tile> FleetTiles(bool& complete);
 
 inline bool PlaceFleetLabel(unity::RectTransform* rect, unity::Vector2 anchor, unity::Vector2 pivot,
                             unity::Vector2 size, unity::Vector2 position)

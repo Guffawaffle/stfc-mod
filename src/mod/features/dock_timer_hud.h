@@ -330,13 +330,22 @@ public:
     for (const auto& dock : docks)
       VisitRows(dock, options, now, [&](Kind, const Entry&) { ++wanted; });
     if (wanted) {
-      auto   tiles    = FleetTiles();
+      auto   tiles    = FleetTiles(complete);
       size_t rendered = 0;
       for (auto& tile : tiles) {
-        auto*      body  = tile.body.Get<unity::Transform>();
-        const auto owner = identify(tile.fleet.Get<FleetPlayerData>());
-        if (!owner || !unity::Alive(body))
+        auto* body = tile.body.Get<unity::Transform>();
+        if (!unity::Alive(body))
           continue;
+        auto*      fleet = tile.fleet.Get<FleetPlayerData>();
+        const auto owner = identify(fleet);
+        if (!owner) {
+          // An empty slot is normal. A live ship whose ID couldn't be
+          // verified needs another layout attempt, never a guessed binding.
+          const auto occupied = fleet->TryCall<"get_HasShip", bool()>();
+          if (!occupied || occupied.value)
+            complete = false;
+          continue;
+        }
         const auto dock = std::ranges::find(docks, *owner, &Dock::owner);
         if (dock == docks.end())
           continue;
