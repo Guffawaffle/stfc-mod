@@ -501,6 +501,9 @@ public:
     // ToastState values.
     std::vector<int>      disabled_banner_types;
     std::vector<int>      notify_banner_types;
+    bool                  notify_private_message        = false;
+    bool                  private_message_hide_sender   = true;
+    bool                  private_message_hide_message  = true;
     bool                  notify_incoming_player_attack = false;
     bool                  notify_wave_defense_start     = false;
     FleetNotificationMask notify_fleet_events           = 0;

@@ -907,6 +907,10 @@ void RegisterConfigSettings(PageCatalog& catalog)
   };
   privacy("streamer_mode", "Streamer Mode", ACCESS(ui, streamer_mode), streamer,
           "Apply the selected personal-info protections.", [] {
+#if __APPLE__
+            if (Config::Get().ui.notify_private_message)
+              mac_banners::Invalidate();
+#endif
             streamer_mode::RefreshSystemPrivacy();
             streamer_mode::RefreshGeneralAccountIds();
           });

@@ -155,20 +155,46 @@ int main()
   RegisterAudioAlertPages(catalog);
   Check(config_reads == 0 && registrations == 0 && opens == 0, "registration acquired config/native/file services");
   auto pages = catalog.Build();
-  Check(registered.size() == 18, "audio keys/defaults not registered");
+  Check(registered.size() == 21, "audio keys/defaults not registered");
   Check(saved.empty(), "browsing saved audio");
   const auto dm_page = std::find_if(pages.begin(), pages.end(),
                                     [](const auto& p) { return p.id == "community_mod.audio.alert_private_message"; });
   Check(dm_page != pages.end(), "private message audio page missing");
   ChoiceSetting* dm_choice = nullptr;
-  for (auto& item : dm_page->items)
+  std::map<std::string, BooleanSetting*> dm_options;
+  for (auto& item : dm_page->items) {
     if (auto model = std::get_if<ChoiceSetting*>(&item))
       dm_choice = *model;
+    if (auto toggle = std::get_if<BooleanSetting*>(&item))
+      dm_options.emplace((*toggle)->metadata().key, *toggle);
+  }
+  auto& desktop = *dm_options.at("notify_private_message");
+  auto& sender  = *dm_options.at("private_message_hide_sender");
+  auto& message = *dm_options.at("private_message_hide_message");
+  Check(desktop.Observe().state.value == false && sender.Observe().state.value == true
+            && message.Observe().state.value == true,
+        "desktop starts off with private details hidden");
   Check(dm_choice && dm_choice->state().Observe().state.value == static_cast<int>(NotificationSound::kNone),
         "private message audio must default to Off");
   private_message_ready = false;
-  Check(!dm_choice->state().Observe().state.known(), "private message audio ignored its installed hook gate");
+  Check(!dm_choice->state().Observe().state.known() && !desktop.Observe().state.known()
+            && !sender.Observe().state.known() && !message.Observe().state.known(),
+        "private message controls require their chat hook");
   private_message_ready = true;
+  toast_ready           = false;
+  Check(desktop.SetFromUser(true, desktop.Observe()).outcome == Outcome::AppliedVerified
+            && std::get<bool>(saved.at("ui.notify_private_message")) && dm_page->summary() == "Desktop"
+            && !Config::Get().audio.alert_private_message.enabled(),
+        "desktop-only works independently of sound and toast hooks");
+  Check(sender.SetFromUser(false, sender.Observe()).outcome == Outcome::AppliedVerified
+            && !std::get<bool>(saved.at("ui.private_message_hide_sender")) && message.Observe().state.value == true,
+        "revealing the sender leaves the message hidden");
+  sender.Reset(sender.Observe());
+  Check(message.SetFromUser(false, message.Observe()).outcome == Outcome::AppliedVerified
+            && !std::get<bool>(saved.at("ui.private_message_hide_message")) && sender.Observe().state.value == true,
+        "revealing the message leaves the sender hidden");
+  message.Reset(message.Observe());
+  toast_ready = true;
   Check(dm_choice->labels().size() == static_cast<size_t>(NotificationSound::kCount) + 1
             && dm_choice->labels().back() == "Custom...",
         "custom audio must follow every built-in choice");
@@ -185,6 +211,11 @@ int main()
               && std::get<std::string>(saved.at("audio.alert_private_message")) == NotificationSoundName(sound),
           "bell/ding choices must select and persist their matching built-in sources");
   }
+  Check(Config::Get().ui.notify_private_message && Config::Get().audio.alert_private_message.enabled(),
+        "desktop and sound can both be enabled");
+  desktop.Reset(desktop.Observe());
+  Check(!Config::Get().ui.notify_private_message && Config::Get().audio.alert_private_message.enabled(),
+        "turning off desktop alerts leaves sound enabled");
   dm_choice->state().Reset(dm_choice->state().Observe());
   for (auto& page : pages)
     for (auto& item : page.items) {

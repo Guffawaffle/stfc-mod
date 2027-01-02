@@ -1103,6 +1103,21 @@ void UpstreamSettings()
   Check(defaults->audio.alert_private_message.sound == NotificationSound::kNone
             && defaults->audio.alert_private_message.source == "none",
         "private message audio stays opt-in");
+  Check(!defaults->ui.notify_private_message && defaults->ui.private_message_hide_sender
+            && defaults->ui.private_message_hide_message,
+        "private message desktop alerts default off with both details hidden");
+  const auto dm_desktop =
+      Config::Parse(toml::parse("[ui]\nnotify_private_message=true\n"
+                                "private_message_hide_sender=false\nprivate_message_hide_message=true"),
+                    effective, false);
+  Check(dm_desktop->ui.notify_private_message && !dm_desktop->audio.alert_private_message.enabled()
+            && !dm_desktop->ui.private_message_hide_sender && dm_desktop->ui.private_message_hide_message,
+        "a sender-only desktop alert works with sound off");
+  toml::table dm_effective;
+  const auto  dm_roundtrip = Config::Parse(effective, dm_effective, false);
+  Check(dm_roundtrip->ui.notify_private_message && !dm_roundtrip->ui.private_message_hide_sender
+            && dm_roundtrip->ui.private_message_hide_message,
+        "desktop preview preferences survive effective settings");
   for (const auto value : {"'PiNg'", "'dm.wav'", "[]"}) {
     const auto dm_audio =
         Config::Parse(toml::parse(std::string("[audio]\nalert_private_message=") + value), effective, false);
@@ -2209,13 +2224,13 @@ void PrivateMessageAudio()
         "a distinct DM remains independent of audio coalescing");
 
   private_message_audio::Inbox inbox;
-  const auto                   before_reload = inbox.Epoch();
+  const auto                   before_reload = inbox.Capture().epoch;
   inbox.Push(before_reload, {"queued", "other", "local"});
   inbox.Reset();
   inbox.Reset();
   inbox.Push(before_reload, {"in-flight", "other", "local"});
   Check(inbox.Take().empty(), "reload discards queued and in-flight callbacks even after repeated reset");
-  inbox.Push(inbox.Epoch(), {"incoming", "other", "local"});
+  inbox.Push(inbox.Capture().epoch, {"incoming", "other", "local"});
   const auto resumed = inbox.Take();
   Check(resumed.size() == 1 && !gate.Observe(resumed.front(), "local", true),
         "a reconnect duplicate must stay silent after reload");
@@ -2226,6 +2241,57 @@ void PrivateMessageAudio()
         "a rejected foreign message cannot poison this account's duplicate cache");
   Check(gate.Observe({"incoming", "other", "different-local"}, "different-local", true),
         "a different account owns a fresh ID cache");
+}
+
+void PrivateMessagePreviews()
+{
+  using namespace private_message_audio;
+  Check(PlainText("Hit <b>ships</b> < 20,<br>avoid ships > 30") == "Hit ships < 20, avoid ships > 30"
+            && PlainText("<Alex> 1<2 and 3>2") == "<Alex> 1<2 and 3>2",
+        "remove chat markup without swallowing comparisons or bracketed names");
+  const Message message{"msg", "sender-id", "local-id"};
+  for (bool desktop : {false, true})
+    for (bool streaming : {false, true})
+      for (bool hide_sender : {false, true})
+        for (bool hide_text : {false, true}) {
+          const auto fields = VisibleFields(desktop, streaming, hide_sender, hide_text);
+          const bool name   = desktop && !streaming && !hide_sender;
+          const bool body   = desktop && !streaming && !hide_text;
+          Check(fields.sender == name && fields.text == body, "preview options are independent outside Streamer Mode");
+          for (bool captured : {false, true}) {
+            int names = 0, texts = 0, emitted = 0;
+            Notify(
+                message, {captured, captured}, fields,
+                [&] {
+                  ++names;
+                  return " <b>Alex</b> ";
+                },
+                [&] {
+                  ++texts;
+                  return "<color=red>Hello</color>\r\nthere!";
+                },
+                [&](std::string_view title, std::string_view text) {
+                  ++emitted;
+                  Check(title == (captured && name ? "Private message from Alex" : "Private message")
+                            && text == (captured && body ? "Hello there!" : "You received a new private message."),
+                        "only allowed details reach the desktop as plain text");
+                });
+            Check(emitted == 1 && names == (captured && name) && texts == (captured && body),
+                  "a hidden detail must never be read, including after a privacy change");
+          }
+        }
+  Notify(
+      message, {true, true}, {true, true}, [&] { return message.sender; }, [] { return "<b></b>"; },
+      [](std::string_view title, std::string_view body) {
+        Check(title == "Private message" && body == "You received a new private message.",
+              "empty previews and account IDs fall back to generic text");
+      });
+  Inbox inbox;
+  inbox.Take({true, false});
+  const auto ticket = inbox.Capture();
+  inbox.Reset();
+  Check(ticket.preview.sender && !ticket.preview.text && !inbox.Capture().preview.sender,
+        "the inbox forgets preview permissions on session reset");
 }
 
 void PrivateMessageStartup()
@@ -5557,6 +5623,7 @@ int main()
   OfficerPreviewControlsSettings();
   OfficerPreviewUiReadiness();
   PrivateMessageAudio();
+  PrivateMessagePreviews();
   PrivateMessageStartup();
   MouseNavigationGestures();
   ShipHints();

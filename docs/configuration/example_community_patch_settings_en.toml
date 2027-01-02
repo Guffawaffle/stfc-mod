@@ -60,8 +60,8 @@ alert_incoming_player_attack = "none"
 # Play a sound when your Wave Defense starts. Joining the queue does not count.
 alert_wave_defense_start = "none"
 
-# Incoming private messages; none disables the alert. Requires Chat Patches.
-# Pending messages arriving together at login share one alert.
+# Sound for private messages from unmuted players. Requires Chat Patches.
+# "none" turns off the sound only. Pending messages at login share one alert.
 alert_private_message = "none"
 
 # Fleet cues are independent of desktop notifications and toastbannerhooks.
@@ -1000,6 +1000,14 @@ streamer_hide_chat_sender_names = false
 streamer_hide_chat_alliances = false
 # Use compact player ship labels in System view while Streamer Mode is on. Your usual detail returns afterward.
 streamer_compact_player_ship_labels = false
+
+# Show a Windows or Mac notification for private messages from unmuted players. Requires Chat Patches.
+# Works independently of [audio] alert_private_message.
+notify_private_message = false
+# Set either option to false to show that detail in desktop notifications, including notification history.
+# Streamer Mode always hides both details in new notifications.
+private_message_hide_sender = true
+private_message_hide_message = true
 
 ## Dedicated own-ship incoming-player desktop alerts (station and NPC attacks are excluded).
 notify_incoming_player_attack = false

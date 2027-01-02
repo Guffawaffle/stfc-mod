@@ -21,6 +21,8 @@ void ManagedOwnerExitCases(std::string_view mode)
       ChatTitleLayout row;
       row.element = il2cpp::GcHandle::Weak(object);
       chat_title_layouts.emplace(reinterpret_cast<unity::LayoutElement*>(object), std::move(row));
+      private_message_inbox.Push(private_message_inbox.Capture().epoch,
+                                 {{"pending", "sender", "local"}, {true, true}, il2cpp::GcHandle::Weak(object)});
     } else if (store) {
       auto entry      = std::make_shared<OwnedStoreTooltip>();
       entry->widget   = il2cpp::GcHandle::Weak(object);
@@ -41,13 +43,14 @@ void ManagedOwnerExitCases(std::string_view mode)
     }
   };
   populate();
-  const auto count = store ? 7u : work ? 1u : 2u;
+  const auto count = store ? 7u : work ? 1u : chat ? 3u : 2u;
   Require(warp_roots.size() == count, "actual cache owns every managed handle");
   alliance_store_tooltips.clear();
   ship_name_rows.clear();
   alliance_store_work = {};
   ResetChat();
   ResetChatTitles();
+  ResetPrivateMessageAudio();
   Require(warp_roots.empty(), "explicit live cache retirement still releases its managed handles");
   populate();
   Require(warp_roots.size() == count, "cache retains live handles until normal exit");

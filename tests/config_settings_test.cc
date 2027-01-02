@@ -2242,6 +2242,12 @@ int main()
   Check(!notification_hits.empty()
             && notification_hits.front()->item == "community_mod.ui.notify_incoming_player_attack",
         "the incoming attack sound editor also exposes its independent desktop toggle to search");
+  for (const auto key : {"notify_private_message", "private_message_hide_sender", "private_message_hide_message"}) {
+    const auto hits = search.Find(std::string("ui.") + key);
+    Check(!hits.empty() && hits.front()->page == "community_mod.audio.alert_private_message"
+              && hits.front()->item == std::string("community_mod.ui.") + key,
+          "private message desktop and privacy options are searchable on the alert page");
+  }
   const auto hud_hits = search.Find("ui.hud_missions");
   Check(hud_hits.size() == 1 && hud_hits.front()->item == "community_mod.ui.hud_missions",
         "a HUD search result targets the single choice directly");
