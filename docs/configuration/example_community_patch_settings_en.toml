@@ -1377,7 +1377,7 @@ mining_target_opc = false
 officer_hide_max = true
 # Dim officers on away teams or other deployed ships. You can still select them.
 officer_grey_unavailable = true
-# Show a button on Assign Officers to empty all seats. Confirm to save the new crew.
+# On Assign Officers, the trash can empties the seats and the arrow restores the last confirmed crew.
 officer_reset_crew = true
 # Show a button on Assign Officers to clear the search and all officer filters.
 officer_reset_filters = true

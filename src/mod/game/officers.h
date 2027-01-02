@@ -52,6 +52,10 @@ struct CrewTileHandler : unity::Behaviour {
 
   Officer* OfficerAssigned()
   { return Get<"OfficerAssigned", Officer*>(); }
+  il2cpp::CallResult<Officer*> TryOfficerAssigned()
+  { return TryCall<"get_OfficerAssigned", Officer*>(); }
+  il2cpp::CallResult<bool> TryIsLocked()
+  { return TryCall<"get_IsLocked", bool>(); }
 };
 
 // One officer tile on the officer assignment screen: in a seat, or in the list of officers to pick from.
@@ -69,6 +73,8 @@ struct OfficerAssignmentViewContext : il2cpp::Object {
   // The ship whose crew the screen edits, as it was when the screen opened.
   FleetPlayerData* CurrentFleet()
   { return Field<"CurrentFleet", FleetPlayerData*>(); }
+  bool ScreenDirty()
+  { return Get<"ScreenDirty", bool>(); }
 };
 
 struct OfficerAssignmentViewController : unity::Behaviour {
@@ -100,8 +106,8 @@ struct OfficerAssignmentViewController : unity::Behaviour {
 
   // Puts `officer` in a seat, or empties it for null, as a click would: the officer list, stats, synergy and whether
   // the screen has changes to confirm all follow.
-  void AssignOfficerToCrewTile(CrewTileHandler* tile, Officer* officer)
-  { Call<"AssignOfficerToCrewTile", void(CrewTileHandler*, Officer*)>(tile, officer); }
+  bool AssignOfficerToCrewTile(CrewTileHandler* tile, Officer* officer)
+  { return TryCall<"AssignOfficerToCrewTile", void(CrewTileHandler*, Officer*)>(tile, officer).succeeded; }
   // The Unselect All button: clears which seat is picked, leaving the officers in place.
   void UnselectAllButtonClicked()
   { Call<"UnselectAllButtonClicked">(); }
