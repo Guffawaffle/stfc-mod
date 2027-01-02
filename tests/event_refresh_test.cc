@@ -117,6 +117,16 @@ static void ClaimChecks()
   claims.Refresh(rounds, t + 250ms, undecided);
   assert(!claims.Pending() && rounds[0].row.reward == FinalReward::Claimed);
 
+  // A 1/1 follow needs the same confirmation even though its popup has no progress label.
+  rounds = {ready};
+  rounds[0].row.reached = rounds[0].row.total = 1;
+  const event_milestones::Standing only{1, 1, 0};
+  claims.Begin(rounds, -42, t, [&](const auto&) { return std::optional{only}; });
+  claims.RecordPage(-42, "strike", 100, 200, "SMS", *event_milestones::Resolve(only, 1));
+  claims.Success(-42, t);
+  claims.Refresh(rounds, t, undecided);
+  assert(!claims.Pending() && rounds[0].row.reward == FinalReward::Claimed);
+
   // An expired, replaced, already confirmed or ambiguous target never reaches the cache.
   const auto cancel = [&](auto change) {
     rounds = {ready};

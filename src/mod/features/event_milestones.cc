@@ -319,7 +319,7 @@ std::optional<milestones::Standing> ReadStanding(EventRead& read, std::optional<
   const auto count = read.TierCount();
   if (log && claimed)
     spdlog::info("[EventMilestones] tiers={} claimed={} score_available={}", count, *claimed, score.succeeded);
-  if (!score || count < (claimed ? 2 : 1) || (claimed && (*claimed < 1 || *claimed > count)))
+  if (!score || count < 1 || (claimed && (*claimed < 1 || *claimed > count)))
     return {};
 
   std::vector<int64_t> thresholds;
@@ -1226,7 +1226,8 @@ std::optional<milestones::Progress> ObserveRewardPage(GenericRewardContext* cont
       claims.RecordPage(*key, read.Id(), start.value.Ticks(), end.value.Ticks(),
                         CardTrackLabel(event, event_list::Category(event)), *page);
   }
-  return page;
+  // Single-tier events can be followed, but only multi-step rewards need a progress label.
+  return page && page->total > 1 ? page : std::nullopt;
 }
 
 void LogTrackerClaim(const event_follow::Round& round, const char* source, const char* result)
