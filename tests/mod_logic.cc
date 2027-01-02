@@ -185,8 +185,11 @@ void DockTimerObserver()
             && Rows(a, {false, false, false, true}, 100).empty(), "Both displays and logging are independent");
   Check(Rows(a, {true, true}, 450).size() == 2 && Rows(a, {true, true}, 600).empty(),
         "Expired rows compact without a model update");
-  Check(Bottom(false, false) == 15 && Bottom(true, false) == 25 && Bottom(false, true) == 47
-            && Bottom(true, true) == 57, "Stacks clear the selected ship and the optional OPC row");
+  Check(Bottom(false, Clearance::Idle) == 6 && Bottom(true, Clearance::Idle) == 6,
+        "Idle stacks sit just above the ship badges regardless of selection");
+  Check(Bottom(false, Clearance::Timer) == 15 && Bottom(true, Clearance::Timer) == 25
+            && Bottom(false, Clearance::Opc) == 47 && Bottom(true, Clearance::Opc) == 57,
+        "Moving and mining stacks still clear the native timer and optional OPC row");
   constexpr int64_t sec = 10'000'000;
   Check(NextChange(0) == 0 && NextChange(1) == 1 && NextChange(2*sec+1) == 1 && NextChange(3600*sec) == sec
             && NextChange(3610*sec) == 10*sec && NextChange(90000*sec) == 3600*sec,

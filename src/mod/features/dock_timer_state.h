@@ -272,8 +272,15 @@ inline std::vector<Row> Rows(const Dock& dock, Options options, int64_t now)
   return rows;
 }
 
-constexpr float Bottom(bool selected, bool opc)
-{ return (selected ? 25.f : 15.f) + (opc ? 32.f : 0.f); }
+enum class Clearance { Idle, Timer, Opc };
+
+constexpr float Bottom(bool selected, Clearance clearance)
+{
+  // Idle ships have only the corner badges to clear, even when selected.
+  if (clearance == Clearance::Idle)
+    return 6.f;
+  return (selected ? 25.f : 15.f) + (clearance == Clearance::Opc ? 32.f : 0.f);
+}
 
 // Ticks until the next visible change in system_buffs::Countdown, including
 // the switch to seconds just below an hour. Never wake to rediscover a timer.

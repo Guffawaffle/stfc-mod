@@ -360,7 +360,18 @@ public:
           added.owner = *owner;
           it          = stacks.end() - 1;
         }
-        complete &= it->Bind(rows, Bottom(tile.selected, options.opc && tile.opc), options.diagnostics);
+        auto clearance = Clearance::Timer;
+        if (options.opc && tile.opc) {
+          clearance = Clearance::Opc;
+        } else {
+          // Only a confirmed idle ship can give up its travel timer space.
+          const auto state = fleet->TryCall<"get_CurrentState", FleetState>();
+          if (!state)
+            complete = false;
+          else if (state.value == FleetState::IdleInSpace)
+            clearance = Clearance::Idle;
+        }
+        complete &= it->Bind(rows, Bottom(tile.selected, clearance), options.diagnostics);
         rendered += it->lines.size();
       }
       if (options.diagnostics && rendered != wanted)
