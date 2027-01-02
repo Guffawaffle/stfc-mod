@@ -31,12 +31,16 @@ struct TimerCaption {
   {
     if (seconds == remaining)
       return;
-    seconds   = remaining;
     auto next = system_buffs::Countdown(remaining);
     if (next != text) {
-      label.SetText(next);
+      // A failed write must retry on the next sample, even if the rounded
+      // minute or hour stays the same.
+      auto* value = il2cpp::NewString(next);
+      if (!value || !label.TryCall<"set_text", void(Il2CppString*)>(value))
+        return;
       text = std::move(next);
     }
+    seconds = remaining;
   }
 };
 } // namespace hyperthermic_decay_hud

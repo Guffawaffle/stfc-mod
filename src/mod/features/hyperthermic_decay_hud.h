@@ -424,9 +424,10 @@ private:
       // fallback until it does, then leave the caption alone for the timer's life.
       // Other Manage Ship effects retain their native icon, ring and tooltip.
       if (generic) {
-        if (!timer.seconds)
-          detail_object.Get<unity::GameObject>()->SetActive(true);
+        const bool hidden = !timer.seconds;
         timer.Write(*detail, *buff.remainingSeconds);
+        if (hidden && timer.seconds)
+          detail_object.Get<unity::GameObject>()->SetActive(true);
         decorated = true;
         return true;
       }
