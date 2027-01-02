@@ -14,6 +14,7 @@
 #include <cstring>
 #include <optional>
 #include <string_view>
+#include <type_traits>
 
 namespace hyperthermic_decay_binding
 {
@@ -505,7 +506,7 @@ inline std::string_view CooldownOwnerError(ShipActionPanelLocalViewController* p
 
 struct CooldownRead {
   std::string_view error;
-  size_t           scanned{}, timers{}, failed{};
+  size_t           scanned{}, timers{}, failed{}, reused{};
 
   bool Complete() const
   { return error.empty() && !failed; }
@@ -513,8 +514,9 @@ struct CooldownRead {
 
 // Sample the timer itself. The ability's effect, percentage progress and
 // button interactability are independent of the remaining cooldown.
+template <typename Cached = std::nullptr_t>
 inline CooldownRead VisitCooldowns(ShipActionPanelLocalViewController* panel, FleetPlayerData* selected, int64_t ship,
-                                   auto visit)
+                                   auto visit, Cached cached = nullptr)
 {
   CooldownRead read{CooldownOwnerError(panel, selected, ship)};
   if (!read.error.empty())
@@ -532,6 +534,14 @@ inline CooldownRead VisitCooldowns(ShipActionPanelLocalViewController* panel, Fl
     if (id <= 0)
       continue;
     ++read.scanned;
+    if constexpr (!std::is_same_v<Cached, std::nullptr_t>) {
+      if (const auto ticks = cached(id); ticks && *ticks > 0) {
+        ++read.timers;
+        ++read.reused;
+        visit(id, i, *ticks, false);
+        continue;
+      }
+    }
     const auto result = panel->TryRemainingCooldown(id);
     auto       timer  = result ? il2cpp::GcHandle::Strong(result.value) : il2cpp::GcHandle{};
     if (!timer) {
@@ -636,12 +646,20 @@ struct Manager : unity::Behaviour {
     return {true, found.value ? value : nullptr};
   }
 
-  // The three known Actian effects are controlled independently of Manage Ship.
-  bool AppliesTo(BuffData* buff, FleetPlayerData* fleet)
+  il2cpp::CallResult<bool> TryAppliesTo(BuffData* buff, FleetPlayerData* fleet)
   {
     auto* data     = buff->As<IBuffData>();
     auto* comparer = fleet->As<IBuffComparer>();
-    return data && comparer && Call<"AreAllBuffConditionsMet", bool(IBuffData*, IBuffComparer*)>(data, comparer);
+    if (!data || !comparer)
+      return {};
+    return TryCall<"AreAllBuffConditionsMet", bool(IBuffData*, IBuffComparer*)>(data, comparer);
+  }
+
+  // The three known Actian effects are controlled independently of Manage Ship.
+  bool AppliesTo(BuffData* buff, FleetPlayerData* fleet)
+  {
+    const auto result = TryAppliesTo(buff, fleet);
+    return result && result.value;
   }
 
   // The returned list is borrowed. Root it while traversing; any retained buff

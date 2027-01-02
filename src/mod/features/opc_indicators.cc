@@ -1,6 +1,7 @@
 // [ui] highlight_opc_fleets and fleet_hud_opc_eta restore PLAY's native fleet
 // mining indicators. Both are enabled by default and use the same qualified sample.
 #include "config.h"
+#include "features/dock_timer_views.h"
 #include "features/features.h"
 #include "features/fleet_opc_sample.h"
 
@@ -76,16 +77,20 @@ int64_t OpcNow()
       .count();
 }
 
-void OpcSetActive(unity::GameObject* object, bool show)
+bool OpcSetActive(unity::GameObject* object, bool show)
 {
   if (!object)
-    return;
+    return false;
   const auto active = object->TryCall<"get_activeSelf", bool>();
   if (!active || active.value != show)
     object->SetActive(show);
+  return active && active.value != show;
 }
 void OpcShow(unity::Transform* parent, std::string_view name, bool show)
-{ OpcSetActive(fleet_opc_binding::ChildObject(parent, name), show); }
+{
+  if (OpcSetActive(fleet_opc_binding::ChildObject(parent, name), show) && name == kOpcBacking)
+    dock_timer::ViewsChanged();
+}
 void OpcHideBody(unity::Transform* body)
 {
   OpcShow(body, kOpcHighlight, false);
@@ -145,7 +150,7 @@ unity::GameObject* OpcCreateHighlight(unity::Transform* body)
 
 bool OpcConfigureLabel(unity::TextMeshProUGUI* label)
 {
-  return label->TryCall<"set_fontSize", void(float)>(18.0f)
+  return label->TryCall<"set_fontSize", void(float)>(dock_timer::kFleetTimerFontSize)
          && label->TryCall<"set_alignment", void(unity::TMP_Text::Alignment)>(unity::TMP_Text::Alignment::Center)
          && label->TryCall<"set_raycastTarget", void(bool)>(false);
 }
@@ -224,16 +229,7 @@ bool OpcLabelMatches(unity::Transform* parent, std::string_view name, const std:
   const auto observed = root.Get<unity::TextMeshProUGUI>()->TryCall<"get_text", Il2CppString*>();
   return observed && il2cpp::Equals(observed.value, text);
 }
-bool OpcPlace(unity::RectTransform* rect, unity::Vector2 anchor, unity::Vector2 pivot, unity::Vector2 size,
-              unity::Vector2 position)
-{
-  return rect->TryCall<"set_anchorMin", void(unity::Vector2)>(anchor)
-         && rect->TryCall<"set_anchorMax", void(unity::Vector2)>(anchor)
-         && rect->TryCall<"set_pivot", void(unity::Vector2)>(pivot)
-         && rect->TryCall<"set_sizeDelta", void(unity::Vector2)>(size)
-         && rect->TryCall<"set_anchoredPosition", void(unity::Vector2)>(position)
-         && rect->TryCall<"SetAsLastSibling", void>();
-}
+using dock_timer::PlaceFleetLabel;
 
 bool OpcRenderEta(unity::Transform* body, bool selected, const fleet_opc::Status& status)
 {
@@ -264,8 +260,8 @@ bool OpcRenderEta(unity::Transform* body, bool selected, const fleet_opc::Status
   const auto color   = status.safe_on_node ? unity::Color{0.45f, 0.86f, 1, 1} : unity::Color{1, 0.69f, 0.13f, 1};
   // Lay out both siblings when either object is replaced so the label stays on top of its backing.
   if ((move
-       && (!OpcPlace(backing_transform, {0.5f, 1}, {0.5f, 0}, {108, 30}, {0, selected ? 25.0f : 15.0f})
-           || !OpcPlace(label_transform, {0.5f, 1}, {0.5f, 0}, {148, 36}, {0, selected ? 24.0f : 14.0f})))
+       && (!PlaceFleetLabel(backing_transform, {0.5f, 1}, {0.5f, 0}, {108, 30}, {0, selected ? 25.0f : 15.0f})
+           || !PlaceFleetLabel(label_transform, {0.5f, 1}, {0.5f, 0}, {148, 36}, {0, selected ? 24.0f : 14.0f})))
       || (recolor && !label->TryCall<"set_color", void(unity::Color)>(color))
       || !OpcText(label, "<b>" + display + "</b>")) {
     appearances.erase(body);
@@ -282,7 +278,8 @@ bool OpcRenderEta(unity::Transform* body, bool selected, const fleet_opc::Status
     painted.selected = selected;
     painted.safe     = status.safe_on_node;
   }
-  OpcSetActive(backing, true);
+  if (OpcSetActive(backing, true) || !same_objects)
+    dock_timer::ViewsChanged();
   OpcSetActive(label_transform->gameObject(), true);
   return true;
 }
@@ -304,8 +301,8 @@ bool OpcRenderCard(unity::Transform* timer, const std::string& display)
   const auto previous    = appearances.find(timer);
   const bool same_object = previous != appearances.end() && previous->second.Matches(rect);
   if ((!same_object
-       && (!OpcPlace(rect, {0.5f, 0.5f}, {0.5f, 0.5f}, {190, 26}, {7.6f, -39})
-           || !label->TryCall<"set_color", void(unity::Color)>(unity::Color{0.82f, 0.91f, 0.96f, 1})))
+       && (!PlaceFleetLabel(rect, {0.5f, 0.5f}, {0.5f, 0.5f}, {190, 26}, {7.6f, -39})
+           || !label->TryCall<"set_color", void(unity::Color)>(dock_timer::kFleetTimerColor)))
       || !OpcText(label, display)) {
     appearances.erase(timer);
     OpcShow(timer, kOpcCardLabel, false);
@@ -326,6 +323,7 @@ void OpcRelease(il2cpp::Object* source)
   const auto owner = found->second.owner;
   auto       root  = il2cpp::GcHandle::Strong(found->second.source.Get());
   state.views.erase(found);
+  dock_timer::ViewsChanged();
   if (!state.touched || !root || !unity::Alive(root.Get()))
     return;
   auto* body      = fleet_opc_binding::Body(root.Get<il2cpp::Object>());
@@ -509,6 +507,7 @@ void OpcBind(il2cpp::Object* source, OpcOwner owner)
   if (!weak)
     return;
   state.views.insert_or_assign(source, OpcView{std::move(weak), owner, ++state.generation});
+  dock_timer::ViewsChanged();
   if (!state.updating && (Config::Get().ui.highlight_opc_fleets || Config::Get().ui.fleet_hud_opc_eta)) {
     state.updating = true;
     OpcRefresh(source);
@@ -625,5 +624,54 @@ bool InstallOpcIndicators()
   return Opc().installed;
 }
 } // namespace
+
+std::vector<dock_timer::Tile> dock_timer::FleetTiles(bool& complete)
+{
+  // Snapshot before any Unity calls, which can recursively release a view.
+  std::vector<il2cpp::GcHandle> sources;
+  for (const auto& [_, view] : Opc().views)
+    if (auto* source = view.source.Get()) {
+      sources.push_back(il2cpp::GcHandle::Strong(source));
+      if (!sources.back())
+        complete = false;
+    }
+  std::vector<Tile> result;
+  std::vector<FleetLocalViewController*> seen;
+  for (auto& source : sources) {
+    if (!unity::Alive(source.Get()))
+      continue;
+    auto* local = fleet_opc_binding::NearestOwner<FleetLocalViewController>(source.Get<il2cpp::Object>());
+    if (!local || std::ranges::find(seen, local) != seen.end())
+      continue;
+    seen.push_back(local);
+    auto* bar = fleet_opc_binding::Bar(local);
+    if (!bar || bar->fleetPanelController() == local)
+      continue;
+    const auto fleet = fleet_opc_binding::Fleet(local, true);
+    if (!fleet) {
+      complete = false;
+      continue;
+    }
+    if (!fleet.value)
+      continue;
+    auto* body = fleet_opc_binding::Body(local);
+    if (!body) {
+      complete = false;
+      continue;
+    }
+    auto* backing = fleet_opc_binding::ChildObject(body, kOpcBacking);
+    const auto slot = fleet.value->TryCall<"get_Index", int32_t()>();
+    const auto selected = slot ? bar->TryCall<"IsIndexSelected", bool(int32_t)>(slot.value) : il2cpp::CallResult<bool>{};
+    if (!selected)
+      complete = false;
+    result.push_back({il2cpp::GcHandle::Strong(fleet.value), il2cpp::GcHandle::Strong(body),
+                      selected && selected.value, backing && backing->activeSelf()});
+    if (!result.back().fleet || !result.back().body) {
+      result.pop_back();
+      complete = false;
+    }
+  }
+  return result;
+}
 
 const Feature kOpcIndicators{"OpcIndicators", &Config::Patches::opcindicatorhooks, InstallOpcIndicators, OpcFrame};

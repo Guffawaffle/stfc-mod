@@ -912,6 +912,10 @@ int main()
     features.back().frame_ready = true;
     Check(tracker->Observe().state.known(), "System trackers use the same active frame handler");
   }
+  Enable("DockTimers");
+  auto* dock_buffs = Find<BooleanSetting>(catalog, "ui.ship_dock_buffs");
+  Check(dock_buffs && !dock_buffs->Observe().state.known(),
+        "Dock display requires the fleet view hooks");
   Enable("ShipIconScale");
   features.back().frame_ready = false;
   auto* icon_scale            = Number<float>("graphics.ui_scale_ship_icon");
@@ -953,6 +957,14 @@ int main()
 #endif
   features.pop_back();
   Enable("OpcIndicators");
+  for (const char* key : {"ui.ship_dock_buffs", "ui.ship_dock_cooldowns"}) {
+    auto* row = Find<BooleanSetting>(catalog, key);
+    Check(row && row->default_value() == false && row->metadata().timing == ApplyTiming::Live
+              && row->Observe().state.known(), "Dock rows are live, independently opt-in controls");
+    Check(row->SetFromUser(true, row->Observe()).outcome == Outcome::AppliedVerified && std::get<bool>(saved.at(key))
+              && row->SetFromUser(false, row->Observe()).outcome == Outcome::AppliedVerified
+              && !std::get<bool>(saved.at(key)), "Each dock display persists independently");
+  }
   Check(highlight->Observe().state.known() && eta->Observe().state.known(),
         "the fleet bar alone exposes both cargo controls");
 #if defined(STFC_DEVELOPMENT_PACKAGE) && STFC_DEVELOPMENT_PACKAGE
@@ -1870,7 +1882,7 @@ int main()
     const auto  defaults = Config::Parse(toml::table{}, effective, false);
     Check(defaults->diagnostics.hook_failures && !defaults->diagnostics.hook_activity
               && !defaults->diagnostics.event_milestones && !defaults->diagnostics.cargo
-              && !defaults->diagnostics.system_buffs,
+              && !defaults->diagnostics.system_buffs && !defaults->diagnostics.dock_timers,
           "startup hook details do not enable activity monitoring or feature logs");
     toml::table settings{{"diagnostics", toml::table{{"hook_failures", false}, {"hook_activity", true}}}};
     const auto  parsed = Config::Parse(settings, effective, false);
@@ -1908,7 +1920,7 @@ int main()
   const auto resets = cargo_log_resets;
   for (const char* key : {"graphics.ui_scale_logging", "graphics.officer_preview_logging", "audio.trace_events",
                           "diagnostics.cargo", "diagnostics.event_milestones", "diagnostics.event_timers",
-                          "diagnostics.system_buffs"}) {
+                          "diagnostics.system_buffs", "diagnostics.dock_timers"}) {
     auto* row = Find<BooleanSetting>(catalog, key);
     Check(row && registered.contains(key) && row->default_value() == false
               && row->metadata().timing == ApplyTiming::Live

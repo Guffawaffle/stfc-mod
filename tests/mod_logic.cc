@@ -22,6 +22,7 @@
 #include "features/ship_shortcut_hint.h"
 #include "features/store_input.h"
 #include "features/system_buffs.h"
+#include "features/dock_timer_state.h"
 #include "features/system_timer_schedule.h"
 #include "features/toast_text.h"
 #include "game/app.h"
@@ -116,6 +117,150 @@ void ShipHints()
   Shortcut::Set(std::move(custom));
   Check(Shortcut::Hint(ship_hint(Action::kSelectShip7)) == "^F8",
         "Gapped ship hint must use the actual custom binding, not a hardcoded number");
+}
+
+void DockTimerObserver()
+{
+  using namespace dock_timer;
+  Pending queue;
+  Dock a, b;
+  a.Bind({0, 101, 201});
+  b.Bind({1, 102, 202});
+  for (int i = 0; i < 10000; ++i) {
+    auto idle = Reads(queue.Take(), a, false);
+    Check(!idle.cooldowns && !idle.effects && !idle.automatic, "Quiet dock frames do no discovery");
+  }
+  queue.Mark(Panel);
+  queue.Mark(Selection);
+  auto selected = Reads(queue.Take(), a, false);
+  Check(!selected.cooldowns && !selected.effects && !selected.automatic, "Selection alone preserves the prior sample");
+  queue.Status(101);
+  queue.Status(101);
+  auto batch = queue.Take();
+  Check(Reads(batch, a, false).effects && !Reads(batch, b, false).effects, "Repeated fleet events coalesce by owner");
+  queue.Status(101);
+  queue.Status(102);
+  queue.Mark(Skills);
+  batch = queue.Take();
+  Check(Reads(batch, a, false).effects && Reads(batch, b, false).effects && !batch.ForFleet(103)
+            && Reads(batch, b, false).cooldowns &&
+            !queue.Take().signals, "A skills batch and changes for two owners survive coalescing");
+  queue.Status(0);
+  Check(queue.Take().ForFleet(103), "An unknown sender invalidates every owner");
+  const auto view = Reads({Views}, b, false);
+  Check(!view.cooldowns && !view.effects && !view.automatic, "Rebinding a widget needs no timer reads");
+  auto buffs = Reads({Buffs}, a, false);
+  Check(buffs.automatic && !buffs.cooldowns && !buffs.effects, "A buff batch leaves cooldown discovery idle");
+  Entries timers;
+  Add(timers, 9, 300);
+  Add(timers, 2, 600);
+  Add(timers, 9, 900);
+  Check(timers == Entries{{2, 600}, {9, 300}}, "Merge uses the manager deadline ahead of a legacy duplicate");
+  Sample panel{timers, true};
+  Check(a.cooldowns.Publish(timers, true) && !a.cooldowns.Publish(timers, true) &&
+            std::string_view(Compare(a.cooldowns, panel, 100)) == "match", "Repeated deadlines are unchanged");
+  Check(a.cooldowns.Publish({{2, 600}, {9, 900}}, true) &&
+            std::string_view(Compare(a.cooldowns, panel, 100)) == "different", "In-place renewal changes the deadline");
+  Check(a.cooldowns.Publish({}, false) && a.cooldowns.entries.size() == 2 &&
+            std::string_view(Compare(a.cooldowns, panel, 100)) == "unknown", "Unavailable data does not prove removal");
+  a.cooldowns.Publish({}, true);
+  Check(!Reads({CooldownEnd}, a, false).cooldowns && Reads({CooldownEnd}, b, false).cooldowns &&
+            std::string_view(Compare(a.cooldowns, panel, 100)) == "appeared" &&
+            std::string_view(Compare(panel, a.cooldowns, 700)) == "elapsed", "Separate first appearance from expiry");
+  a.abilities = {77};
+  a.selectedBefore = true;
+  a.effects = panel;
+  a.cooldowns.Publish({{2, 450}}, true);
+  a.automatic.Publish({{15, 550}}, true);
+  const auto rows = Rows(a, {true, true}, 100);
+  Check(!rows.front().SameIcon(rows[1]) && rows.front().SameIcon({Kind::Cooldown, {2, 900}})
+            && !rows.front().SameIcon({Kind::Cooldown, {9, 450}}),
+        "Artwork is keyed by timer kind and type, independent of renewed deadlines");
+  Check(IconKey("status_{0}", 4) == "status_4" && IconKey("buff/{0}/icon", 3592496735) == "buff/3592496735/icon"
+            && IconKey("status_{0}", 0).empty() && IconKey("", 4).empty() && IconKey("bad_{0}_{1}", 4).empty(),
+        "Only complete numeric image keys reach the loader, including large automatic buff art IDs");
+  Check(rows.size() == 4 && rows.front().kind == Kind::Cooldown && rows[1].kind == Kind::Effect
+            && rows.back().kind == Kind::Automatic, "All four timers stack and overlapping numeric IDs stay distinct");
+  Check(Rows(a, {true, false}, 100).size() == 3 && Rows(a, {false, true}, 100).size() == 1
+            && Rows(a, {false, false, false, true}, 100).empty(), "Both displays and logging are independent");
+  Check(Rows(a, {true, true}, 450).size() == 2 && Rows(a, {true, true}, 600).empty(),
+        "Expired rows compact without a model update");
+  Check(Bottom(false, Clearance::Idle) == 6 && Bottom(true, Clearance::Idle) == 6,
+        "Idle stacks sit just above the ship badges regardless of selection");
+  Check(Bottom(false, Clearance::Timer) == 15 && Bottom(true, Clearance::Timer) == 25
+            && Bottom(false, Clearance::Opc) == 47 && Bottom(true, Clearance::Opc) == 57,
+        "Moving and mining stacks still clear the native timer and optional OPC row");
+  constexpr int64_t sec = 10'000'000;
+  Check(NextChange(0) == 0 && NextChange(1) == 1 && NextChange(2*sec+1) == 1 && NextChange(3600*sec) == sec
+            && NextChange(3610*sec) == 10*sec && NextChange(90000*sec) == 3600*sec,
+        "Cached display wakes at the next seconds, minutes or hours boundary");
+  Check(NextChange(90000 * sec, false) == sec && NextChange(1, false) == 1,
+        "A failed caption retries within one second even when the next text change is an hour away");
+  const Options visible{true, true, false, false};
+  Check(!visible.WithFleetBar(false).Active() && visible.WithFleetBar(true).Visible()
+            && Options{true, true, true, true}.WithFleetBar(false) == Options{false, false, false, true},
+        "Unavailable fleet hooks suppress dock work but visual OPC settings and diagnostics remain independent");
+
+  Retry retry;
+  auto now = Retry::Clock::time_point{};
+  for (int delay : {250, 1000, 4000}) {
+    retry.Finish(now, false);
+    now += std::chrono::milliseconds(delay);
+    Check(!retry.Take(now - std::chrono::milliseconds(1)) && retry.Take(now) && !retry.Take(now),
+          "One retry per failed read at its own deadline");
+  }
+  retry.Finish(now, false);
+  Check(!retry.Take(now + std::chrono::hours(1)), "Persistent failures stop without polling");
+  retry.Finish(now, true);
+  retry.Finish(now, false);
+  retry.Finish(now, true);
+  Check(!retry.Take(now + std::chrono::seconds(1)), "A successful notification cancels pending recovery");
+
+  a.mapped = true;
+  a.cooldowns.Publish({{2, 450, 77}}, true);
+  const auto shared = Snapshot(a, a.owner, 100);
+  Check(shared.Remaining(77) == 350 && !shared.Remaining(2) && !Snapshot(a, a.owner, 450).Remaining(77)
+            && !Snapshot(a, {0, 102, 201}, 100).Remaining(77)
+            && !Snapshot(a, {0, 101, 202}, 100).Remaining(77),
+        "Shared cooldown uses the actual ability, exact owner and an unelapsed deadline");
+  Retry startup;
+  for (int i = 0; i < 4; ++i) {
+    startup.Finish(now, false);
+    a.automatic.Publish({}, false, now);
+    now += std::chrono::seconds(5);
+  }
+  Check(!startup.Take(now) && NextRecovery({a}, visible) == Retry::Clock::time_point::max(),
+        "A missing service or feed eventually goes idle");
+  startup.Finish(now, true);
+  a.cooldowns.Publish({}, false, now);
+  Batch recovery{Recover};
+  recovery.at = now + std::chrono::milliseconds(250);
+  Check(NextRecovery({a}, visible) == recovery.at && !Reads({Recover}, a, false).cooldowns
+            && NextRecovery({a}, {true, false}) == Retry::Clock::time_point::max(),
+        "A new cooldown failure gets its own deadline even after startup and buff failures");
+  const auto recover = Reads(recovery, a, false);
+  Check(!Snapshot(a, a.owner, 100).Remaining(77) && recover.cooldowns && !recover.automatic && !recover.effects,
+        "An invalid cooldown cannot feed the selected HUD and retries without other sources");
+  a.cooldowns.Publish({{2, 450, 77}}, true, recovery.at);
+  Check(Snapshot(a, a.owner, 100).Remaining(77) == 350 && NextRecovery({a}, visible) == Retry::Clock::time_point::max(),
+        "One successful retry repairs a timer without a new activation");
+  a.cooldowns.Publish({}, true, recovery.at);
+  Check(!Reads(recovery, a, false).cooldowns, "Confirmed empty cooldowns stay idle");
+
+  Entries automatic;
+  Check(std::string_view(Compare({{{11, 500, 0, 45}}, true}, {{{11, 500}}, true}, 100)) == "match",
+        "Dock-only icon metadata does not cause a false deadline mismatch");
+  AddAutomatic(automatic, {11, 500, 0, 1}, false, 100);
+  AddAutomatic(automatic, {11, 700, 0, 2}, false, 100);
+  AddAutomatic(automatic, {22, 500, 0, 3}, true, 100);
+  AddAutomatic(automatic, {22, 600, 0, 4}, true, 100);
+  Check(automatic == Entries{{11, 500, 0, 1}, {22, 600, 0, 4}},
+        "Art and deadline come from the same applicable record, last for Mantis and first for ordinary buffs");
+  AddAutomatic(automatic, {22, 80}, true, 100);
+  Check(automatic.size() == 1 && automatic.front().type == 11, "Expired Actian duplicate clears only its own row");
+  Check(!a.Bind({0, 101, 201}) && a.Bind({0, 101, 222}) && !a.selectedBefore && a.abilities.empty() &&
+            !a.effects.valid && a.effects.entries.empty() && Reads({}, a, true).cooldowns,
+        "A new ship at the same dock cannot inherit timers or selection history");
 }
 
 void HyperthermicDecay()
@@ -5515,6 +5660,10 @@ static void SystemHudAlerts()
             && system_buffs::Countdown(140 * 60 + 50) == "2h21m" && system_buffs::Countdown(137 * 60 + 50) == "2h18m"
             && system_buffs::Countdown(86'400) == "1d00h",
         "buffs and cooldowns stay compact and use the same rounding at the hour boundary");
+  Check(system_buffs::Countdown(91, " ") == "1m 31s" && system_buffs::Countdown(3599, " ") == "59m 59s"
+            && system_buffs::Countdown(3600, " ") == "1h 00m" && system_buffs::Countdown(7799, " ") == "2h 10m"
+            && system_buffs::Countdown(86'400, " ") == "1d 00h" && system_buffs::Countdown(0, " ").empty(),
+        "Dock timers separate units and preserve rounding and expiry");
   system_buffs::Cooldowns cooldowns;
   const auto sampled = system_buffs::Cooldowns::Clock::time_point{};
   Check(cooldowns.Begin(21, false, sampled) && cooldowns.Add(11, 0, 10'000'001, false)
@@ -5592,6 +5741,7 @@ int main()
   MouseNavigationGestures();
   ShipHints();
   HyperthermicDecay();
+  DockTimerObserver();
   PlayerBuffLookup();
   BuffFrameTimings();
   MantisBuffs();

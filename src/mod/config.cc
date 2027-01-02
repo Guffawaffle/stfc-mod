@@ -47,6 +47,7 @@ constexpr std::pair<std::string_view, bool Config::Patches::*> kPatches[] = {
     {"basecardhooks", &Config::Patches::basecardhooks},
     {"battlelogsummaryhooks", &Config::Patches::battlelogsummaryhooks},
     {"bufffixhooks", &Config::Patches::bufffixhooks},
+    {"docktimerhooks", &Config::Patches::docktimerhooks},
     {"canbuildfilterhooks", &Config::Patches::canbuildfilterhooks},
     {"cargoformathooks", &Config::Patches::cargoformathooks},
     {"chatpatches", &Config::Patches::chatpatches},
@@ -1106,6 +1107,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("diagnostics", "hook_failures", diagnostics.hook_failures);
   r.Read("diagnostics", "hook_activity", diagnostics.hook_activity);
   r.Read("diagnostics", "system_buffs", diagnostics.system_buffs);
+  r.Read("diagnostics", "dock_timers", diagnostics.dock_timers);
 
   // [graphics]
   auto& g = graphics;
@@ -1321,6 +1323,8 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
   r.Read("ui", "mantis_buff_tracker", u.mantis_buff_tracker);
   r.Read("ui", "ship_buff_tracker", u.ship_buff_tracker);
   r.Read("ui", "ship_ability_cooldowns", u.ship_ability_cooldowns);
+  r.Read("ui", "ship_dock_buffs", u.ship_dock_buffs);
+  r.Read("ui", "ship_dock_cooldowns", u.ship_dock_cooldowns);
   r.Read("ui", "auto_open_bulk_claim_flyout", u.auto_open_bulk_claim_flyout);
   r.Read("ui", "show_refinery_pulls", u.show_refinery_pulls);
   u.daily_bulk_claim_factions = ReadFactions(r);

@@ -198,6 +198,8 @@ hook_failures = true
 hook_activity = false
 # Log System buff changes, selected ship abilities and frame timings for enabled trackers.
 system_buffs = false
+# Log dock timer changes, comparisons with the selected ship and processing times.
+dock_timers = false
 
 #  <[===========================================================================================================================]>
 #
@@ -473,6 +475,8 @@ audioeventhooks = true
 
 # Enable the buff fixes
 bufffixhooks = true
+# Observe ship timer changes for the dock display and diagnostics.
+docktimerhooks = true
 basecardhooks = true
 
 # Install the optional AAI product's report/Back hooks and shared-frame service.
@@ -1029,6 +1033,11 @@ ship_buff_tracker = true
 
 # Show timed ability cooldowns below the selected ship's buffs in System view.
 ship_ability_cooldowns = true
+
+# Stack timed effects above each ship on the fleet bar, including unselected ships.
+ship_dock_buffs = false
+# Stack blue ability cooldowns above each ship, independently of the selected ship display.
+ship_dock_cooldowns = false
 
 # Native Battle Analysis when built with AAI; applies live, without changing the native Battle Log.
 battle_log_summary_preview = true

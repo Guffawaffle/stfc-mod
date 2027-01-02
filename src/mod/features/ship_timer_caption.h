@@ -6,6 +6,7 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace hyperthermic_decay_hud
@@ -17,21 +18,21 @@ struct TimerCaption {
   std::optional<int64_t> seconds;
   std::string            text;
 
-  static void Configure(unity::TMP_Text& label)
+  static void Configure(unity::TMP_Text& label, float max_size = 16.f)
   {
     label.SetEnableWordWrapping(false);
-    const bool fit = label.TryCall<"set_fontSizeMin">(11.f) && label.TryCall<"set_fontSizeMax">(16.f);
+    const bool fit = label.TryCall<"set_fontSizeMin">(11.f) && label.TryCall<"set_fontSizeMax">(max_size);
     label.SetEnableAutoSizing(fit);
     if (!fit)
       label.SetFontSize(12.f);
     label.SetOverflowMode(unity::TMP_Text::Overflow::Ellipsis);
   }
 
-  void Write(unity::TMP_Text& label, int64_t remaining)
+  void Write(unity::TMP_Text& label, int64_t remaining, std::string_view separator = {})
   {
     if (seconds == remaining)
       return;
-    auto next = system_buffs::Countdown(remaining);
+    auto next = system_buffs::Countdown(remaining, separator);
     if (next != text) {
       // A failed write must retry on the next sample, even if the rounded
       // minute or hour stays the same.

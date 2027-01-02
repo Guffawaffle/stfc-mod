@@ -615,6 +615,29 @@ void FleetSelectionAbilityCases(std::string_view mode)
   const auto read       = sample();
   Require(read.Complete() && read.scanned == 2 && read.timers == 2 && seen == 2 && fleet_sa_enables == enables,
           "cooldowns use the canvas fleet during an active effect without touching the buttons");
+  // One dock hit, one native miss. Both use the panel's real slot and the
+  // second query must still invalidate the entire sample if the owner changes.
+  const auto with_dock = [&] {
+    return hyperthermic_decay_binding::VisitCooldowns(
+        action_panel, selected_fleet, instance,
+        [&](int64_t id, size_t index, int64_t ticks, bool infinite) {
+          Require(index < ids.items.size() && ids.items[index] == id && !infinite
+                      && ticks == (index ? 87'000'000 : 45'000'000),
+                  "shared countdown preserves native order alongside an uncached ability");
+        },
+        [&](int64_t id) -> std::optional<int64_t> {
+          if (id == ids.items[0])
+            return 45'000'000;
+          return {};
+        });
+  };
+  const auto mixed = with_dock();
+  Require(mixed.Complete() && mixed.scanned == 2 && mixed.reused == 1 && mixed.timers == 2,
+          "only a known active ability skips the native timer lookup");
+  fleet_sa_on_cooldown = [&] { context.current = slots.items[1]; };
+  Require(with_dock().error == "fleet_changed" && with_dock().reused == 0,
+          "cached results are subject to the same before and after canvas owner checks");
+  context.current = selected_fleet;
   fleet_sa_on_cooldown = [&] { context.current = slots.items[1]; };
   const auto rebound   = sample();
   Require(!rebound.Complete() && rebound.error == "fleet_changed" && !fleet_sa_on_cooldown,
