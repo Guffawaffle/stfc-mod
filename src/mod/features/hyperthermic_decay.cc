@@ -597,7 +597,7 @@ struct BuffTracker {
     const float crest = ui.show_event_tracker && event_tracker::HasCrest(ui.event_tracker_skin, ui.event_tracker_artwork)
                             ? event_tracker::CrestSize(ui.event_tracker_style)
                             : 0.f;
-    if (!hud.Prepare(targeting, crest)) {
+    if (!hud.Prepare(targeting, crest, ui.event_tracker_style)) {
       cooldowns = {};
       if (logging && last_status != "hud_unavailable") {
         frames.Mark(++samples, "hud_unavailable");

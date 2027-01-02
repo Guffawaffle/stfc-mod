@@ -118,9 +118,6 @@ inline std::string Caption(size_t slot, bool hostile_font)
   return hostile_font ? effect.symbol : effect.fallback;
 }
 
-inline std::string Countdown(int64_t seconds)
-{ return std::format("{}:{:02}", seconds / 60, seconds % 60); }
-
 // Observe consecutive ScreenManager.Update intervals, including the one that starts
 // with a tagged sample. Report three frames later so the logger is outside that window.
 struct FrameWindow {
@@ -189,13 +186,14 @@ template <typename Type> struct AbilityTypes {
 constexpr int64_t AbilitySeconds(int64_t ticks)
 { return ticks > 0 ? 1 + (ticks - 1) / 10'000'000 : 0; }
 
-// Keep long cooldowns within a single icon's caption. Round up until expiry.
-inline std::string CooldownText(int64_t seconds)
+// Use the same units on both rows. Round up partial minutes and hours so
+// a running timer never reads as expired.
+inline std::string Countdown(int64_t seconds)
 {
   if (seconds <= 0)
     return {};
   if (seconds < 3600)
-    return std::format("{:02}:{:02}", seconds / 60, seconds % 60);
+    return std::format("{}m{:02}s", seconds / 60, seconds % 60);
   const auto minutes = 1 + (seconds - 1) / 60;
   if (minutes < 24 * 60)
     return std::format("{}h{:02}m", minutes / 60, minutes % 60);

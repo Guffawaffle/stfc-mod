@@ -366,7 +366,8 @@ void MantisBuffs()
         "Each effect keeps the matching ACT symbol regardless of native list order");
   Check(Caption(attacks, false) == "+1" && Caption(chance, false) == "CC" && Caption(damage, false) == "CD",
         "Each timer stays identifiable while the hostile label font is unavailable");
-  Check(Countdown(300) == "5:00" && Countdown(61) == "1:01" && Countdown(9) == "0:09", "Countdown uses minutes");
+  Check(Countdown(300) == "5m00s" && Countdown(61) == "1m01s" && Countdown(9) == "0m09s",
+        "Mantis timers use the same minute and second units as other ship timers");
 
   auto partial = buffs;
   partial[1].value = std::numeric_limits<double>::quiet_NaN();
@@ -5506,12 +5507,14 @@ static void SystemHudAlerts()
             && abilities.entries[2].type == 96001 && !abilities.entries[2].debuff.has_value(),
         "matching panel order and debuffs survive overlap with the selected fleet");
   Check(system_buffs::AbilitySeconds(1) == 1 && system_buffs::AbilitySeconds(-5) == 0
-            && system_buffs::Countdown(system_buffs::AbilitySeconds(6'590'000'000LL)) == "10:59",
+            && system_buffs::Countdown(system_buffs::AbilitySeconds(6'590'000'000LL)) == "10m59s",
         "native ability countdown rounds up and expires cleanly");
-  Check(system_buffs::CooldownText(0).empty() && system_buffs::CooldownText(512) == "08:32"
-            && system_buffs::CooldownText(3599) == "59:59" && system_buffs::CooldownText(3601) == "1h01m"
-            && system_buffs::CooldownText(86'400) == "1d00h",
-        "long ability cooldowns stay compact without rounding down to ready");
+  Check(system_buffs::Countdown(-1).empty() && system_buffs::Countdown(0).empty()
+            && system_buffs::Countdown(1) == "0m01s" && system_buffs::Countdown(3599) == "59m59s"
+            && system_buffs::Countdown(3600) == "1h00m" && system_buffs::Countdown(3601) == "1h01m"
+            && system_buffs::Countdown(140 * 60 + 50) == "2h21m" && system_buffs::Countdown(137 * 60 + 50) == "2h18m"
+            && system_buffs::Countdown(86'400) == "1d00h",
+        "buffs and cooldowns stay compact and use the same rounding at the hour boundary");
   system_buffs::Cooldowns cooldowns;
   const auto sampled = system_buffs::Cooldowns::Clock::time_point{};
   Check(cooldowns.Begin(21, false, sampled) && cooldowns.Add(11, 0, 10'000'001, false)

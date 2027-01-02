@@ -3,6 +3,7 @@
 #include "features/navigation_hud.h"
 #include "features/ship_ability_timers.h"
 #include "features/ship_cooldowns.h"
+#include "features/ship_timer_caption.h"
 #include "features/system_buffs.h"
 
 #include "game/hyperthermic_decay.h"
@@ -30,7 +31,7 @@ using BuffRoots = std::vector<il2cpp::GcHandle>;
 class Hud
 {
 public:
-  bool Prepare(bool targeting, float crest)
+  bool Prepare(bool targeting, float crest, EventTrackerStyle style)
   {
     const auto now   = Clock::now();
     const bool valid = OwnersValid(targeting);
@@ -55,7 +56,7 @@ public:
         top_offset_ = *offset;
     }
     const float right = pin_.BuffRight(crest);
-    const float top   = pin_.Top(top_offset_);
+    const float top   = pin_.BuffTop(top_offset_, style);
     if (right != buff_right_ || top != buff_top_) {
       buff_top_     = top;
       buff_right_   = right;
@@ -319,7 +320,7 @@ private:
     il2cpp::GcHandle                               caption_object, caption_label, detail_object, detail_label, font;
     std::optional<hyperthermic_decay::Observation> observation;
     std::optional<double>                          shown_value;
-    std::optional<int64_t>                         shown_seconds;
+    TimerCaption                                   timer;
     bool                                           decorated    = false;
     bool                                           hostile_font = false;
     bool                                           visible      = false;
@@ -350,7 +351,7 @@ private:
              && unity::Alive(detail_object.Get()) && unity::Alive(detail_label.Get());
     }
 
-    bool CreateLabels(il2cpp::Object* native_font, float width, bool caption)
+    bool CreateLabels(il2cpp::Object* native_font, float width, size_t slot)
     {
       DestroyLabels();
       font              = il2cpp::GcHandle::Strong(native_font);
@@ -370,13 +371,17 @@ private:
         text->SetFontSize(center ? std::clamp(width * 0.5f, 18.0f, 28.0f) : 16.0f);
         text->SetAlignment(unity::TMP_Text::Alignment::Center);
         text->SetColor({0.92f, 0.98f, 0.94f, 1});
-        text->SetEnableWordWrapping(false);
-        text->SetEnableAutoSizing(false);
         text->SetRichText(false);
-        text->SetOverflowMode(unity::TMP_Text::Overflow::Ellipsis);
+        if (!center && slot >= system_buffs::kAmplifiers)
+          TimerCaption::Configure(*text);
+        else {
+          text->SetEnableWordWrapping(false);
+          text->SetEnableAutoSizing(false);
+          text->SetOverflowMode(unity::TMP_Text::Overflow::Ellipsis);
+        }
         return true;
       };
-      if (!font || (caption && !create("BuffCaption", caption_object, caption_label, true))
+      if (!font || (slot < system_buffs::kSlots && !create("BuffCaption", caption_object, caption_label, true))
           || !create("BuffDetail", detail_object, detail_label, false)) {
         DestroyLabels();
         return false;
@@ -406,12 +411,12 @@ private:
     {
       const bool generic = slot >= system_buffs::kSlots;
       if (generic && !buff.remainingSeconds) {
-        if (shown_seconds && unity::Alive(detail_object.Get()))
+        if (timer.seconds && unity::Alive(detail_object.Get()))
           detail_object.Get<unity::GameObject>()->SetActive(false);
-        shown_seconds.reset();
+        timer.seconds.reset();
         return true;
       }
-      if ((!LabelsValid(!generic) || font.Get() != native_font) && !CreateLabels(native_font, width, !generic))
+      if ((!LabelsValid(!generic) || font.Get() != native_font) && !CreateLabels(native_font, width, slot))
         return false;
       auto* caption = caption_label.Get<unity::TextMeshProUGUI>();
       auto* detail  = detail_label.Get<unity::TextMeshProUGUI>();
@@ -419,11 +424,9 @@ private:
       // fallback until it does, then leave the caption alone for the timer's life.
       // Other Manage Ship effects retain their native icon, ring and tooltip.
       if (generic) {
-        if (!decorated || shown_seconds != buff.remainingSeconds) {
-          detail->SetText(system_buffs::Countdown(*buff.remainingSeconds));
+        if (!timer.seconds)
           detail_object.Get<unity::GameObject>()->SetActive(true);
-          shown_seconds = buff.remainingSeconds;
-        }
+        timer.Write(*detail, *buff.remainingSeconds);
         decorated = true;
         return true;
       }
@@ -433,10 +436,7 @@ private:
       if (!decorated || acquired)
         caption->SetText(system_buffs::Caption(slot, hostile_font));
       if (slot >= system_buffs::kAmplifiers) {
-        if (shown_seconds != buff.remainingSeconds) {
-          detail->SetText(system_buffs::Countdown(*buff.remainingSeconds));
-          shown_seconds = buff.remainingSeconds;
-        }
+        timer.Write(*detail, *buff.remainingSeconds);
       } else if (shown_value != buff.value) {
         detail->SetText(std::format("{:.3g}%", buff.value * 100));
         detail->SetColor(buff.value > 0 ? unity::Color{0.35f, 0.95f, 0.55f, 1} : unity::Color{0.72f, 0.78f, 0.82f, 1});
@@ -466,7 +466,7 @@ private:
       detail_object.Reset();
       font.Reset();
       shown_value.reset();
-      shown_seconds.reset();
+      timer        = {};
       decorated    = false;
       hostile_font = false;
     }

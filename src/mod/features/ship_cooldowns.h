@@ -1,6 +1,7 @@
 #pragma once
 
 #include "features/settings_dialog.h"
+#include "features/ship_timer_caption.h"
 #include "features/system_buffs.h"
 #include "game/hyperthermic_decay.h"
 
@@ -54,8 +55,7 @@ public:
 class CooldownIcon
 {
   il2cpp::GcHandle root_, rect_, image_, badge_, label_;
-  int64_t          seconds_{};
-  std::string      caption_;
+  TimerCaption     caption_;
   bool             native_{};
   struct Placement {
     float x, y, scale;
@@ -105,7 +105,7 @@ class CooldownIcon
     const auto raycast = text->TryCall<"get_raycastTarget", bool()>();
     if (!raycast || raycast.value)
       return false;
-    text->SetEnableWordWrapping(false);
+    TimerCaption::Configure(*text);
     text->SetColor({.54f, .89f, 1, 1});
     label_ = il2cpp::GcHandle::Strong(text);
     return bool(label_);
@@ -163,15 +163,7 @@ public:
       Clear();
       return false;
     }
-    const auto seconds = system_buffs::AbilitySeconds(item.remaining);
-    if (seconds != seconds_) {
-      const auto caption = system_buffs::CooldownText(seconds);
-      if (caption != caption_) {
-        label_.Get<unity::TMP_Text>()->SetText(caption);
-        caption_ = caption;
-      }
-      seconds_ = seconds;
-    }
+    caption_.Write(*label_.Get<unity::TMP_Text>(), system_buffs::AbilitySeconds(item.remaining));
     const auto      spot = layout.Add(48, 70);
     const Placement position{right - spot.x * scale, top - spot.y * scale, scale};
     if (placed_ != position) {

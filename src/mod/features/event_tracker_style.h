@@ -609,6 +609,11 @@ struct TrackerPin {
   constexpr float Top(float offset) const
   { return bottom + offset * scale; }
 
+  // Card artwork starts inside the root. Match that edge without following
+  // page controls or moving the timers as the tracker folds.
+  constexpr float BuffTop(float offset, EventTrackerStyle style) const
+  { return Top(offset - (IsCardStyle(style) ? kPadding : 0.f)); }
+
   // Reserve the expanded artwork even while folded so targeting and folding never shift the timers.
   constexpr float BuffRight(float crest = 0) const
   { return right - (kDrawerInset + kWidth + crest + 22) * scale; }
