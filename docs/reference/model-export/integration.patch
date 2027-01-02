@@ -1,0 +1,410 @@
+diff --git a/docs/configuration/example_community_patch_settings_en.toml b/docs/configuration/example_community_patch_settings_en.toml
+index 1c48292..a1f2de4 100644
+--- a/docs/configuration/example_community_patch_settings_en.toml
++++ b/docs/configuration/example_community_patch_settings_en.toml
+@@ -373,6 +373,9 @@ lowerdeckshooks = true
+ miscpatches = true
+ missionhudtweakshooks = true
+
++# Enable saving ship models for [exports] save_models.
++modelexporthooks = true
++
+ # Enable the in-game Mod settings panel.
+ nativesettingshooks = true
+ objecttracker = true
+@@ -410,6 +413,21 @@ transitionscreenhooks = true
+ uiscalehooks = true
+ zoomhooks = true
+
++[exports]
++
++# Save each ship and hostile model the game loads as models/<art id>.glb, and each ship skin as
++# models/skins/<art id>.glb, with the textures it is drawn with, for 3D battle replays. models/hulls.json maps hulls
++# to models. A model is saved at the most detailed level the game has loaded; models/models.json lists the ones with
++# more detail to come, saved again once you view the ship up close. Each save pauses the game for a moment, once per
++# model. The buildings of your station, such as defense platforms, are saved as models/buildings/<id>_<variant>.glb
++# when you view the station. The stations a system shows are saved as models/stations/<case>.glb once you open a system, with
++# models/stations.json saying which dock count draws which.
++save_models = false
++
++# With save_models, load art ids listed in models/wanted.json, a JSON array such as [14, 344].
++# The game downloads what it lacks. models/fetch.json reports progress.
++fetch_models = false
++
+ #  <[==================================================================================================================================]>
+ #
+ #       *   *                *                               *          ****  *                     *                    *
+diff --git a/src/libs/il2cpp/include/il2cpp/il2cpp.h b/src/libs/il2cpp/include/il2cpp/il2cpp.h
+index fd11a83..32f8460 100644
+--- a/src/libs/il2cpp/include/il2cpp/il2cpp.h
++++ b/src/libs/il2cpp/include/il2cpp/il2cpp.h
+@@ -88,6 +88,9 @@ public:
+   { return info_ ? reinterpret_cast<void*>(info_->methodPointer) : nullptr; }
+   // "Namespace.Class.Method", for diagnostics.
+   std::string Name() const;
++  // The class of the parameter at `index`, such as an inflated delegate type that has no binding. Null when the
++  // method is missing or has no such parameter.
++  Il2CppClass* ParameterClass(size_t index) const;
+
+ private:
+   const MethodInfo* info_ = nullptr;
+diff --git a/src/libs/il2cpp/src/il2cpp.cc b/src/libs/il2cpp/src/il2cpp.cc
+index d7c60de..71b402a 100644
+--- a/src/libs/il2cpp/src/il2cpp.cc
++++ b/src/libs/il2cpp/src/il2cpp.cc
+@@ -189,6 +189,13 @@ std::string ClassName(Il2CppClass* klass)
+ std::string Method::Name() const
+ { return info_ ? std::format("{}.{}", ClassName(info_->klass), info_->name) : "<missing method>"; }
+
++Il2CppClass* Method::ParameterClass(size_t index) const
++{
++  if (!info_ || index >= info_->parameters_count || !info_->parameters || !info_->parameters[index])
++    return nullptr;
++  return il2cpp_class_from_type(info_->parameters[index]);
++}
++
+ Il2CppClass* ObjectClass()
+ {
+   static auto* klass = il2cpp_class_from_name(il2cpp_get_corlib(), "System", "Object");
+diff --git a/src/libs/unity/include/unity/core.h b/src/libs/unity/include/unity/core.h
+index 8ee6228..31b99af 100644
+--- a/src/libs/unity/include/unity/core.h
++++ b/src/libs/unity/include/unity/core.h
+@@ -73,6 +73,9 @@ struct Application {
+   // Opens `url` in the system's browser.
+   static void OpenURL(std::string_view url)
+   { Class::Call<"OpenURL">(il2cpp::NewString(url)); }
++  // Where the game keeps its own files between runs.
++  static Il2CppString* persistentDataPath()
++  { return Class::Get<"persistentDataPath", Il2CppString*>(); }
+ };
+
+ // UnityEngine.Object's static members. il2cpp::ObjectClass() is System.Object, a different class.
+@@ -85,6 +88,13 @@ struct UnityObject {
+ inline bool Alive(Il2CppObject* object)
+ { return object && UnityObject::Class::Call<"op_Implicit", bool>(object); }
+
++// Keeps a root GameObject, and all below it, when the game loads another scene.
++inline void DontDestroyOnLoad(Il2CppObject* object)
++{
++  if (object)
++    UnityObject::Class::Call<"DontDestroyOnLoad", void(Il2CppObject*)>(object);
++}
++
+ // Destroys `object` at the end of the frame, if it is still alive.
+ inline void Destroy(Il2CppObject* object)
+ {
+diff --git a/src/mod/config.cc b/src/mod/config.cc
+index d126b68..071ff8d 100644
+--- a/src/mod/config.cc
++++ b/src/mod/config.cc
+@@ -807,6 +807,7 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
+       {"lowerdeckshooks", &Patches::lowerdeckshooks},
+       {"miscpatches", &Patches::miscpatches},
+       {"missionhudtweakshooks", &Patches::missionhudtweakshooks},
++      {"modelexporthooks", &Patches::modelexporthooks},
+       {"nativesettingshooks", &Patches::nativesettingshooks},
+       {"objecttracker", &Patches::objecttracker},
+       {"officersorthooks", &Patches::officersorthooks},
+@@ -1005,6 +1006,10 @@ void Config::Read(const toml::table& file, toml::table& effective, bool log_valu
+   u.disabled_banner_types = ReadBannerTypes(r, "disabled_banner_types");
+   u.notify_banner_types   = ReadBannerTypes(r, "notify_banner_types");
+
++  // [exports]
++  r.Read("exports", "save_models", exports.save_models);
++  r.Read("exports", "fetch_models", exports.fetch_models);
++
+   // [sync]
+   auto sync = std::make_shared<Sync>();
+   r.Read("sync", "debug", sync->debug);
+diff --git a/src/mod/config.h b/src/mod/config.h
+index b91f215..7fad3de 100644
+--- a/src/mod/config.h
++++ b/src/mod/config.h
+@@ -207,6 +207,7 @@ public:
+     bool lowerdeckshooks            = true;
+     bool miscpatches                = true;
+     bool missionhudtweakshooks      = true;
++    bool modelexporthooks           = true;
+     bool nativesettingshooks        = true;
+     bool objecttracker              = true;
+     bool officersorthooks           = true;
+@@ -297,6 +298,16 @@ public:
+     bool use_out_of_dock_power = true;
+   } buffs;
+
++  struct Exports {
++    // Saves each ship and hostile model the game loads as models/<art id>.glb, and each skin as
++    // models/skins/<art id>.glb, with the textures it is drawn with, beside hulls.json and models.json. Needs
++    // [patches] modelexporthooks.
++    bool save_models = false;
++    // With save_models, asks the game to load the models not saved yet, without their ships being on screen: using
++    // the art ids listed in models/wanted.json.
++    bool fetch_models = false;
++  } exports;
++
+   struct Audio {
+     bool                     trace_events = false;
+     std::vector<std::string> disabled_events;
+diff --git a/src/mod/features/features.h b/src/mod/features/features.h
+index fbce075..fbe4092 100644
+--- a/src/mod/features/features.h
++++ b/src/mod/features/features.h
+@@ -8,6 +8,7 @@
+ #include <chrono>
+ #include <cstdint>
+ #include <optional>
++#include <vector>
+
+ struct NavigationZoom;
+ enum class NodeDepth : int32_t;
+@@ -174,6 +175,11 @@ extern const Feature kLoadingTips;
+ extern const Feature kMissionHud;
+ extern const Feature kDailyClaimFilter;
+
++// model_export.cc
++extern const Feature kModelExport;
++// [exports] fetch_models: asks for the models of these hulls, as a battle journal names them. Any thread.
++void QueueModelHulls(const std::vector<int64_t>& hulls);
++
+ // officers.cc
+ extern const Feature kOfficerSort;
+ extern const Feature kLowerDecks;
+diff --git a/src/mod/file.cc b/src/mod/file.cc
+index 4a24586..9f7178b 100644
+--- a/src/mod/file.cc
++++ b/src/mod/file.cc
+@@ -40,12 +40,6 @@ bool debug = false;
+ #endif
+ bool trace = false;
+
+-std::string ToUtf8(const std::filesystem::path& path)
+-{
+-  const auto text = path.u8string();
+-  return {text.begin(), text.end()};
+-}
+-
+ // The process's arguments as UTF-8, program name first.
+ std::vector<std::string> Arguments()
+ {
+@@ -98,7 +92,7 @@ void MigrateMacPreferences()
+   if (!fs::is_regular_file(old_path))
+     return;
+
+-  spdlog::info("moving settings from {} to {}", ToUtf8(old_dir), ToUtf8(new_dir));
++  spdlog::info("moving settings from {} to {}", File::ToUtf8(old_dir), File::ToUtf8(new_dir));
+   try {
+     fs::rename(old_dir, new_dir);
+     fs::create_directories(old_dir);
+@@ -110,7 +104,7 @@ void MigrateMacPreferences()
+     info << "A symlink has been placed for your convenience, but it is generally recommended, that you use the new "
+             "path and delete this directory going forward.";
+   } catch (const std::exception& error) {
+-    spdlog::warn("could not move settings from {}: {}", ToUtf8(old_dir), error.what());
++    spdlog::warn("could not move settings from {}: {}", File::ToUtf8(old_dir), error.what());
+   }
+ #endif
+ }
+@@ -186,6 +180,42 @@ std::filesystem::path Path(std::string_view name, bool create_dir)
+ std::filesystem::path FromUtf8(std::string_view text)
+ { return std::u8string(text.begin(), text.end()); }
+
++std::string ToUtf8(const std::filesystem::path& path)
++{
++  const auto text = path.u8string();
++  return {text.begin(), text.end()};
++}
++
++std::filesystem::path Export(std::string_view name)
++{
++  auto folder = Path("exports");
++  std::error_code ignored;
++  std::filesystem::create_directories(folder, ignored);
++  return folder / FromUtf8(name).filename();
++}
++
++std::error_code Save(const std::filesystem::path& path, std::string_view text)
++{
++  auto partial = path;
++  partial += ".tmp";
++  std::error_code error;
++  {
++    std::ofstream file(partial, std::ios::binary | std::ios::trunc);
++    file << text;
++    file.close();
++    if (!file)
++      error = std::make_error_code(std::errc::io_error);
++  }
++  if (!error)
++    std::filesystem::rename(partial, path, error);
++  // A file another program holds open cannot be replaced on Windows; the partial one is not left beside it.
++  if (error) {
++    std::error_code ignored;
++    std::filesystem::remove(partial, ignored);
++  }
++  return error;
++}
++
+ void MigrateLegacyFiles()
+ {
+   MigrateMacPreferences();
+diff --git a/src/mod/file.h b/src/mod/file.h
+index 51e667f..4474b15 100644
+--- a/src/mod/file.h
++++ b/src/mod/file.h
+@@ -5,6 +5,7 @@
+
+ #include <filesystem>
+ #include <string>
++#include <system_error>
+ #include <string_view>
+
+ namespace File
+@@ -33,6 +34,14 @@ std::filesystem::path Path(std::string_view name, bool create_dir = false);
+ // A path from UTF-8 text. std::filesystem::path(std::string) reads the ANSI code page on Windows instead.
+ std::filesystem::path FromUtf8(std::string_view text);
+
++// UTF-8 text of a path. path::string() converts to the ANSI code page on Windows and throws on what it cannot map.
++std::string ToUtf8(const std::filesystem::path& path);
++
++std::filesystem::path Export(std::string_view name);
++
++// Writes `text` as `path`, under another name first, so a reader never sees half a file. The error when it fails.
++std::error_code Save(const std::filesystem::path& path, std::string_view text);
++
+ // Moves settings left behind by older releases. Logs, so call after the logger is up.
+ void MigrateLegacyFiles();
+ } // namespace File
+diff --git a/src/mod/mod.cc b/src/mod/mod.cc
+index 336a7e0..d5e8be6 100644
+--- a/src/mod/mod.cc
++++ b/src/mod/mod.cc
+@@ -172,6 +172,8 @@ constexpr const Feature* kFeatures[] = {
+     // missions.cc
+     &kMissionHud,
+     &kDailyClaimFilter,
++    // model_export.cc
++    &kModelExport,
+     // officers.cc
+     &kOfficerSort,
+     &kLowerDecks,
+diff --git a/src/mod/sync/records.cc b/src/mod/sync/records.cc
+index 86a8f3d..7706507 100644
+--- a/src/mod/sync/records.cc
++++ b/src/mod/sync/records.cc
+@@ -1058,6 +1058,101 @@ void ProcessRealtimeSlot(const Input& input)
+   }
+ }
+
++// Calls `on_field(number, value, bytes)` for each top-level field of a serialized message: `value` for a varint,
++// `bytes` for a length-delimited field. Fixed-width fields are skipped. False when the message is malformed.
++template <typename OnField> bool ForEachWireField(std::string_view message, OnField on_field)
++{
++  const auto varint = [&message](uint64_t& out) {
++    out = 0;
++    for (int32_t shift = 0; shift < 64 && !message.empty(); shift += 7) {
++      const auto byte = static_cast<uint8_t>(message.front());
++      message.remove_prefix(1);
++      out |= uint64_t{byte & 0x7Fu} << shift;
++      if (!(byte & 0x80u))
++        return true;
++    }
++    return false;
++  };
++  while (!message.empty()) {
++    uint64_t tag = 0, value = 0;
++    if (!varint(tag))
++      return false;
++    switch (tag & 7) {
++    case 0:
++      if (!varint(value))
++        return false;
++      on_field(tag >> 3, value, std::string_view{});
++      break;
++    case 1:
++    case 5: {
++      const size_t width = (tag & 7) == 1 ? 8 : 4;
++      if (message.size() < width)
++        return false;
++      message.remove_prefix(width);
++      break;
++    }
++    case 2:
++      if (!varint(value) || value > message.size())
++        return false;
++      on_field(tag >> 3, 0, message.substr(0, value));
++      message.remove_prefix(value);
++      break;
++    default:
++      return false;
++    }
++  }
++  return true;
++}
++
++// Every hull's model, as [exports] save_models saves it beside the models: {"<hull id>": {"art_id", "name"}}. Hull ids
++// are unsigned 32-bit numbers, as battle journals carry them. Null when `service_response` holds no hull specs.
++// StaticSyncHullSpecsResponse is read field by field: the three fields needed do not warrant generating HullSpec.
++json HullArtTable(const std::string& service_response)
++{
++  pb::ServiceResponse response;
++  if (!response.ParseFromString(service_response))
++    return nullptr;
++  const auto group = std::ranges::find_if(response.entitygroups(), [](const pb::EntityGroup& group) {
++    return static_cast<int32_t>(group.type()) == std::to_underlying(EntityGroup::Kind::HullSpecs);
++  });
++  if (group == response.entitygroups().end())
++    return nullptr;
++
++  auto hulls = json::object();
++  // hullSpecs = 1: map<int64, HullSpec>, entries of key = 1 and value = 2. HullSpec: idStr = 2, idRefs = 12, and
++  // IdRefs: artId = 3.
++  ForEachWireField(group->group(), [&hulls](uint64_t number, uint64_t, std::string_view entry) {
++    if (number != 1)
++      return;
++    uint64_t         id = 0;
++    std::string_view spec;
++    ForEachWireField(entry, [&](uint64_t field, uint64_t value, std::string_view bytes) {
++      if (field == 1)
++        id = value;
++      else if (field == 2)
++        spec = bytes;
++    });
++    std::string name;
++    uint64_t    art = 0;
++    ForEachWireField(spec, [&](uint64_t field, uint64_t, std::string_view bytes) {
++      if (field == 2)
++        name = bytes;
++      else if (field == 12)
++        ForEachWireField(bytes, [&art](uint64_t ref, uint64_t value, std::string_view) {
++          if (ref == 3)
++            art = value;
++        });
++    });
++    // Art id 0 is a model of its own (the Realta's), and the wire leaves a zero out: a hull that names no art id
++    // uses it.
++    if (id)
++      hulls[std::to_string(static_cast<uint32_t>(id))] = {{"art_id", static_cast<int64_t>(art)}, {"name", name}};
++  });
++  if (hulls.empty())
++    return nullptr;
++  return hulls;
++}
++
+ // A store offers group carries whole store categories. The faction store's consumable offers are one record, which
+ // targets receive again whenever it changes.
+ void ProcessStoreOffers(const Input& input)
+diff --git a/src/mod/sync/sync.h b/src/mod/sync/sync.h
+index ae84f7a..458c77d 100644
+--- a/src/mod/sync/sync.h
++++ b/src/mod/sync/sync.h
+@@ -458,6 +458,9 @@ template <typename Message> std::optional<Message> Parse(const Input& input, std
+ Processor ProcessorFor(EntityGroup::Kind kind);
+ void      ProcessRealtimeSlot(const Input& input);
+ void      ProcessStoreOffers(const Input& input);
++// The models/hulls.json document, each hull's art id and key, from a whole serialized ServiceResponse; null when it
++// holds no hull specs.
++json HullArtTable(const std::string& service_response);
+ void      ProcessStoreBundles(const Input& input);
+ void      ProcessStoreOrder(const Input& input);
+ void      ProcessStoreOrders(const Input& input);

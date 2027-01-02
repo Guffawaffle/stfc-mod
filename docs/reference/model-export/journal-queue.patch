@@ -1,0 +1,35 @@
+diff --git a/src/mod/sync/battlelogs.cc b/src/mod/sync/battlelogs.cc
+index da6d2815..17a74e84 100644
+--- a/src/mod/sync/battlelogs.cc
++++ b/src/mod/sync/battlelogs.cc
+@@ -441,8 +441,30 @@ namespace
+   // is written under another name and renamed, so a file at `path` is always complete. A journal that cannot be
+   // saved is tried again when the server next lists its battle; only the first failure is logged, since a folder
+   // that cannot be written fails for every battle.
++  // Every hull a journal names, on either side.
++  void CollectHulls(const json& node, std::vector<int64_t>& hulls)
++  {
++    if (node.is_object()) {
++      for (const auto& [key, value] : node.items()) {
++        if (key == "hull_ids" && value.is_array()) {
++          for (const auto& hull : value)
++            if (hull.is_number_integer())
++              hulls.push_back(hull.get<int64_t>());
++        } else {
++          CollectHulls(value, hulls);
++        }
++      }
++    } else if (node.is_array()) {
++      for (const auto& value : node)
++        CollectHulls(value, hulls);
++    }
++  }
++
+   bool ExportJournal(uint64_t id, const json& root, const std::filesystem::path& path)
+   {
++    std::vector<int64_t> hulls;
++    CollectHulls(root, hulls);
++    QueueModelHulls(hulls);
+     const auto error = File::Save(path, root.dump(2, ' ', false, json::error_handler_t::replace));
+     if (!error) {
+       logging::Debug("export", "battle log", "saved the journal of battle {}", id);
