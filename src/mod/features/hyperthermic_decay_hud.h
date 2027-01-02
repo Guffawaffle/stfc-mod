@@ -2,6 +2,7 @@
 
 #include "features/navigation_hud.h"
 #include "features/ship_ability_timers.h"
+#include "features/ship_cooldowns.h"
 #include "features/system_buffs.h"
 
 #include "game/hyperthermic_decay.h"
@@ -49,8 +50,14 @@ public:
       Clear();
       return false;
     }
+    if (!targeting) {
+      if (auto offset = navigation_hud::TrackerTopOffset(parent_.Get<unity::Transform>()))
+        top_offset_ = *offset;
+    }
     const float right = pin_.BuffRight(crest);
-    if (right != buff_right_) {
+    const float top   = pin_.Top(top_offset_);
+    if (right != buff_right_ || top != buff_top_) {
+      buff_top_     = top;
       buff_right_   = right;
       layout_valid_ = false;
     }
@@ -106,8 +113,8 @@ public:
         icon.Clear();
         continue;
       }
-      if (icon.Show(host_.Get<unity::Transform>(), source, item, font, layout, buff_right_,
-                    pin_.bottom - 4 * pin_.scale, pin_.scale, result.created))
+      if (icon.Show(host_.Get<unity::Transform>(), source, item, font, layout, buff_right_, buff_top_, pin_.scale,
+                    result.created))
         ++result.shown;
     }
     if (ability_height_ != layout.Height()) {
@@ -214,7 +221,8 @@ public:
           {1, 1}, {1, 1}, {1, 1},
           {static_cast<float>(cols) * dot_width_ + static_cast<float>(cols - 1) * gap,
            static_cast<float>(lines) * height + static_cast<float>(lines - 1) * gap},
-          {buff_right_, pin_.bottom - (4 + ability_height_) * pin_.scale});
+          {buff_right_, buff_top_ - ability_height_ * pin_.scale});
+      automatic_height_ = static_cast<float>(lines) * (height + gap);
       rect_.Get<unity::RectTransform>()->SetLocalScale({pin_.scale, pin_.scale, 1});
       size_t position = 0;
       for (size_t index = 0; index < dots_.size(); ++index) {
@@ -243,6 +251,41 @@ public:
     return ready;
   }
 
+  struct CooldownResult {
+    size_t shown{}, native_icons{};
+  };
+
+  CooldownResult ShowCooldowns(const system_buffs::Cooldowns& timers, ShipActionPanelLocalViewController* panel)
+  {
+    using Entry = system_buffs::Cooldowns::Entry;
+    for (auto& icon : cooldowns_)
+      if (std::ranges::find(timers.entries, icon.ability, &Entry::ability) == timers.entries.end())
+        icon.Clear();
+    std::erase_if(cooldowns_, [](const auto& icon) { return !icon.ability; });
+    if (timers.entries.empty())
+      return {};
+    auto*                       font = AcquireFont();
+    const float                 top  = buff_top_ - (ability_height_ + (visible_ ? automatic_height_ : 0)) * pin_.scale;
+    system_buffs::AbilityLayout layout;
+    CooldownResult              result;
+    for (const auto& item : timers.entries) {
+      auto  found = std::ranges::find(cooldowns_, item.ability, &CooldownIcon::ability);
+      auto& icon  = found == cooldowns_.end() ? cooldowns_.emplace_back() : *found;
+      if (icon.Show(host_.Get<unity::Transform>(), font, panel, item, layout, buff_right_, top, pin_.scale)) {
+        ++result.shown;
+        result.native_icons += icon.HasArt();
+      }
+    }
+    return result;
+  }
+
+  void ClearCooldowns()
+  {
+    for (auto& icon : cooldowns_)
+      icon.Clear();
+    cooldowns_.clear();
+  }
+
   void Hide()
   {
     Deactivate();
@@ -252,13 +295,15 @@ public:
 
   void Clear()
   {
+    ClearCooldowns();
     ClearAbilities();
     ClearDots();
     font_.Reset();
     prefab_.Reset();
     parent_object_.Reset();
     host_.Reset();
-    pin_ = {};
+    pin_        = {};
+    top_offset_ = event_tracker::TrackerPin::TopOffset();
     parent_.Reset();
     chest_.Reset();
     promotion_.Reset();
@@ -641,7 +686,9 @@ private:
   il2cpp::GcHandle          host_, staging_, staging_rect_;
   il2cpp::GcHandle          management_;
   std::vector<AbilityIcon>  abilities_;
-  float                     ability_height_{}, buff_right_{};
+  std::vector<CooldownIcon> cooldowns_;
+  float                     ability_height_{}, automatic_height_{}, buff_right_{}, buff_top_{};
+  float                     top_offset_ = event_tracker::TrackerPin::TopOffset();
   event_tracker::TrackerPin pin_;
   std::vector<Dot>  dots_;
   std::vector<bool> shown_;

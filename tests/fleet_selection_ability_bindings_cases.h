@@ -16,8 +16,9 @@ struct FleetSaModel {
   FleetState   state = FleetState::IdleInSpace;
 };
 struct FleetSaContext {
-  Il2CppObject  header;
-  Il2CppObject* slots = nullptr;
+  Il2CppObject     header;
+  Il2CppObject*    slots   = nullptr;
+  FleetPlayerData* current = nullptr;
 };
 struct FleetSaCanvas {
   Il2CppObject header;
@@ -28,12 +29,13 @@ struct FleetSaTimer {
   unity::TimeSpan remaining{-10'000'000};
 };
 struct FleetSaActionPanel {
-  Il2CppObject   header;
-  Il2CppObject*  ids     = nullptr;
-  Il2CppObject*  buttons = nullptr;
-  FleetSaTimer*  timer   = nullptr;
-  FleetSaCanvas* canvas  = nullptr;
-  bool           effect  = false;
+  Il2CppObject    header;
+  Il2CppObject*   ids     = nullptr;
+  Il2CppObject*   buttons = nullptr;
+  FleetSaTimer*   timer   = nullptr;
+  FleetSaCanvas*  canvas  = nullptr;
+  bool            effect  = false;
+  FleetSaContext* context = nullptr;
 };
 struct FleetSaPanel {
   Il2CppObject        header;
@@ -75,6 +77,12 @@ FleetState FleetSaState(FleetSaModel* fleet, const MethodInfo*)
 }
 FleetBarContext* FleetSaBarContext(FleetSaBar* bar, const MethodInfo*)
 { return reinterpret_cast<FleetBarContext*>(bar->context); }
+FleetSaContext* FleetSaActionContext(FleetSaActionPanel* panel, const MethodInfo*)
+{ return panel->context; }
+FleetPlayerData* FleetSaCurrentFleet(FleetSaContext* context, const MethodInfo*)
+{ return context->current; }
+bool FleetSaInfinite(FleetSaTimer*, const MethodInfo*)
+{ return false; }
 Il2CppObject* FleetSaSlots(FleetSaContext* context, const MethodInfo*)
 { return context->slots; }
 FleetPlayerData* FleetSaSelectedFleet(FleetSaPanel* panel, const MethodInfo*)
@@ -239,6 +247,11 @@ void FleetSelectionAbilityCases(std::string_view mode)
             T(bool_class), {});
   AddMethod(action_class, "GetRemainingCooldown", reinterpret_cast<void*>(&FleetSaCooldown), T(timer_class),
             {T(long_class)});
+  AddMethod(action_class, "get_CanvasContext", reinterpret_cast<void*>(&FleetSaActionContext), T(bar_context_class),
+            {});
+  AddMethod(bar_context_class, "get_CurrentFleet", reinterpret_cast<void*>(&FleetSaCurrentFleet), T(fleet_data_class),
+            {});
+  AddMethod(timer_class, "get_IsInfinite", reinterpret_cast<void*>(&FleetSaInfinite), T(bool_class), {});
   AddMethod(timer_class, "get_RemainingTime", reinterpret_cast<void*>(&FleetSaRemaining),
             T(mode == "fleet-ability-timer-type" ? wrong_time : time_class), {});
   AddMethod(button_class, "get_Context", reinterpret_cast<void*>(&FleetSaButtonContextOf), T(button_context_class), {});
@@ -555,6 +568,35 @@ void FleetSelectionAbilityCases(std::string_view mode)
   warp_root_failure = true;
   no_enable("failed custody leaves ability state native");
   warp_root_failure = false;
+  // The action panel has no local get_Context. Its fleet comes from the canvas,
+  // which can change independently of the active-effect widget.
+  auto*      selected_fleet = reinterpret_cast<FleetPlayerData*>(&identity_fleet);
+  auto*      action_panel   = reinterpret_cast<ShipActionPanelLocalViewController*>(&actions);
+  const auto instance       = identity_ship.id;
+  const auto enables        = fleet_sa_enables;
+  actions.effect            = true;
+  timer.remaining.ticks     = 87'000'000;
+  size_t     seen           = 0;
+  const auto sample         = [&] {
+    return hyperthermic_decay_binding::VisitCooldowns(
+        action_panel, selected_fleet, instance, [&](int64_t id, size_t index, int64_t ticks, bool infinite) {
+          Require(index < ids.items.size() && ids.items[index] == id && ticks == 87'000'000 && !infinite,
+                  "selected ship cooldown preserves the native timer and ability ID");
+          ++seen;
+        });
+  };
+  Require(sample().error == "canvas", "a missing action canvas cannot supply cooldowns");
+  actions.context = &context;
+  context.current = slots.items[1];
+  Require(sample().error == "fleet_changed" && seen == 0, "a stale canvas cannot supply another dock's timers");
+  context.current = selected_fleet;
+  ++identity_ship.id;
+  Require(sample().error == "ship_changed" && seen == 0, "a ship replacement invalidates the old selection");
+  identity_ship.id = instance;
+  const auto read  = sample();
+  Require(read.error.empty() && read.scanned == 2 && read.timers == 2 && !read.failed && seen == 2
+              && fleet_sa_enables == enables,
+          "cooldowns use the canvas fleet during an active effect without touching the buttons");
   fleet_native_widgets.clear();
   Require(warp_roots.size() == roots, "ability recovery retains no native roots after the operation");
   std::cout << "Production expired ability-button recovery, exact arrays/timers and stale-source fixtures passed\n";

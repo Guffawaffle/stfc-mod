@@ -1027,6 +1027,9 @@ mantis_buff_tracker = true
 # Show Manage Ship buffs and active ability timers in System view. Mantis and Beam Amplifiers use the switches above.
 ship_buff_tracker = true
 
+# Show timed ability cooldowns below the selected ship's buffs in System view.
+ship_ability_cooldowns = true
+
 # Native Battle Analysis when built with AAI; applies live, without changing the native Battle Log.
 battle_log_summary_preview = true
 # Skip the reveal box animation, and just open the boxes

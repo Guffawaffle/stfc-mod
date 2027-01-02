@@ -574,8 +574,7 @@ struct ActionElementWidget : il2cpp::Object {
   }
 };
 
-// Digit.PrimeServer.Models.TimerDataContext, read on its runtime class: the mod only needs the remaining time, and
-// the class has moved between client builds.
+// Read TimerDataContext on its runtime class. It has moved between client builds.
 struct TimerDataContext : il2cpp::Object {
   unity::TimeSpan RemainingTime()
   { return Get<"RemainingTime", unity::TimeSpan>(); }

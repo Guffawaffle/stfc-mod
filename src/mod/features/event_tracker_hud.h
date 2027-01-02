@@ -982,14 +982,10 @@ private:
     auto* anchor = parent->As<unity::RectTransform>();
     if (!anchor)
       return {};
-    float y = -40;
-    if (auto* panel = navigation_hud::AnomalyPanel(parent)) {
-      const auto top    = panel->TryCall<"get_anchoredPosition", unity::Vector2>();
-      const auto height = panel->rect().height;
-      if (!top || !std::isfinite(top.value.y) || !std::isfinite(height) || height <= 0)
-        return {};
-      y = std::min(y, top.value.y - height - 8);
-    }
+    const auto offset = navigation_hud::TrackerTopOffset(parent);
+    if (!offset)
+      return {};
+    const float y = *offset;
 
     const auto           drawer = anchor->TryCall<"get_rect", unity::Rect>();
     std::optional<float> commander;
@@ -1037,7 +1033,7 @@ private:
   bool PlaceRoot(const HudBounds& bounds, bool resize = false)
   {
     const auto&          pin = owners_.pin;
-    const unity::Vector2 offset{pin.right - kDrawerInset * pin.scale, pin.bottom + bounds.top * pin.scale};
+    const unity::Vector2 offset{pin.right - kDrawerInset * pin.scale, pin.Top(bounds.top)};
     if (resize || offset.x != offset_.x || offset.y != offset_.y || pin.scale != scale_) {
       auto* rect = rect_.Get<unity::RectTransform>();
       if (!unity::Alive(rect))

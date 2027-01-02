@@ -131,6 +131,19 @@ inline unity::RectTransform* ActivePanel(const il2cpp::GcHandle& root, const il2
 
 unity::RectTransform* AnomalyPanel(unity::Transform* parent);
 
+// Both columns use the same drawer-local top, including clearance for anomalies.
+inline std::optional<float> TrackerTopOffset(unity::Transform* parent)
+{
+  auto* panel = AnomalyPanel(parent);
+  if (!panel)
+    return event_tracker::TrackerPin::TopOffset();
+  const auto top    = panel->TryCall<"get_anchoredPosition", unity::Vector2>();
+  const auto height = panel->rect().height;
+  if (!top || !std::isfinite(top.value.y) || !std::isfinite(height) || height <= 0)
+    return {};
+  return event_tracker::TrackerPin::TopOffset(top.value.y - height);
+}
+
 struct DrawerAnchor {
   il2cpp::GcHandle promotion;
   il2cpp::GcHandle chest;

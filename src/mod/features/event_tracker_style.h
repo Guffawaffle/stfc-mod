@@ -603,6 +603,12 @@ struct TrackerPin {
   static constexpr float DrawerRight(float observed, float scale)
   { return std::min(observed, -14.f * scale); }
 
+  static constexpr float TopOffset(float panelBottom = 0)
+  { return std::min(-40.f, panelBottom - 8.f); }
+
+  constexpr float Top(float offset) const
+  { return bottom + offset * scale; }
+
   // Reserve the expanded artwork even while folded so targeting and folding never shift the timers.
   constexpr float BuffRight(float crest = 0) const
   { return right - (kDrawerInset + kWidth + crest + 22) * scale; }

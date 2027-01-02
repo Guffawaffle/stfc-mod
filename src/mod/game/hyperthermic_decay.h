@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <string_view>
 
 namespace hyperthermic_decay_binding
 {
@@ -464,14 +465,108 @@ struct AbilityTimers : Widget<il2cpp::Object> {
   static AbilityTimers* FromManageShip(ShipManagementViewController* owner)
   { return unity::Alive(owner) ? owner->Field<"_abilityTimersWidget", AbilityTimers*>() : nullptr; }
 
-  static AbilityTimers* FromFleetBar()
-  {
-    auto* bar     = unity::Newest<FleetBarViewController>();
-    auto* panel   = unity::Alive(bar) ? bar->fleetPanelController() : nullptr;
-    auto* actions = unity::Alive(panel) ? panel->shipActionPanelLocalViewController() : nullptr;
-    return unity::Alive(actions) ? actions->Field<"_activeAbilityEffectsWidget", AbilityTimers*>() : nullptr;
-  }
+  static AbilityTimers* FromActions(ShipActionPanelLocalViewController* actions)
+  { return unity::Alive(actions) ? actions->Field<"_activeAbilityEffectsWidget", AbilityTimers*>() : nullptr; }
 };
+
+inline il2cpp::GcHandle FleetActions()
+{
+  auto* bar = unity::Newest<FleetBarViewController>();
+  if (!unity::Alive(bar))
+    return {};
+  const auto panel = bar->TryPanel();
+  if (!panel || !unity::Alive(panel.value))
+    return {};
+  const auto actions = panel.value->TryActionPanel();
+  return actions && unity::Alive(actions.value) ? il2cpp::GcHandle::Strong(actions.value) : il2cpp::GcHandle{};
+}
+
+// GetRemainingCooldown reads IFleetsContext.CurrentFleet from the canvas.
+// LocalViewController.Context is a separate binding and can be empty.
+inline std::string_view CooldownOwnerError(ShipActionPanelLocalViewController* panel, FleetPlayerData* selected,
+                                           int64_t ship)
+{
+  if (!unity::Alive(panel) || !selected)
+    return "panel";
+  const auto context = panel->TryCall<"get_CanvasContext", il2cpp::Object*()>();
+  if (!context || !context.value)
+    return "canvas";
+  const auto current = context.value->TryCall<"get_CurrentFleet", FleetPlayerData*()>();
+  if (!current || !current.value)
+    return "current_fleet";
+  if (current.value != selected)
+    return "fleet_changed";
+  if (selected->ShipInstanceId() != ship)
+    return "ship_changed";
+  return {};
+}
+
+struct CooldownRead {
+  std::string_view error;
+  size_t           scanned{}, timers{}, failed{};
+};
+
+// Sample the timer itself. The ability's effect, percentage progress and
+// button interactability are independent of the remaining cooldown.
+inline CooldownRead VisitCooldowns(ShipActionPanelLocalViewController* panel, FleetPlayerData* selected, int64_t ship,
+                                   auto visit)
+{
+  CooldownRead read{CooldownOwnerError(panel, selected, ship)};
+  if (!read.error.empty())
+    return read;
+  const auto ids = panel->TryAbilityIds();
+  if (!ids)
+    return {"ids_metadata"};
+  if (!ids.value)
+    return {"ids_missing"};
+  auto root = il2cpp::GcHandle::Strong(ids.value);
+  if (!root)
+    return {"ids_root"};
+  for (size_t i = 0; i < ids.value->size(); ++i) {
+    const auto id = (*ids.value)[i];
+    if (id <= 0)
+      continue;
+    ++read.scanned;
+    const auto result = panel->TryRemainingCooldown(id);
+    auto       timer  = result ? il2cpp::GcHandle::Strong(result.value) : il2cpp::GcHandle{};
+    if (!timer) {
+      read.failed += !result || result.value != nullptr;
+      continue;
+    }
+    auto*      data      = timer.Get<TimerDataContext>();
+    const auto infinite  = data->TryCall<"get_IsInfinite", bool()>();
+    const auto remaining = data->TryRemainingTime();
+    if (!infinite || !remaining) {
+      ++read.failed;
+      continue;
+    }
+    ++read.timers;
+    visit(id, i, remaining.value.ticks, infinite.value);
+  }
+  if (read.scanned)
+    read.error = CooldownOwnerError(panel, selected, ship);
+  return read;
+}
+
+// Borrow just the sprite from the corresponding button. Never clone its input handlers.
+inline unity::Sprite* CooldownSprite(ShipActionPanelLocalViewController* panel, size_t slot, int64_t ability)
+{
+  if (!unity::Alive(panel))
+    return nullptr;
+  const auto ids     = panel->TryAbilityIds();
+  const auto buttons = panel->TryButtons();
+  if (!ids || !ids.value || slot >= ids.value->size() || (*ids.value)[slot] != ability || !buttons || !buttons.value
+      || slot >= buttons.value->size())
+    return nullptr;
+  auto*             button    = (*buttons.value)[slot];
+  static const bool available = GenericButtonWidget::Class::HasField<"_actionIcon", ImageSelector*>();
+  auto* selector = available && unity::Alive(button) ? button->Field<"_actionIcon", ImageSelector*>() : nullptr;
+  auto* image    = unity::Alive(selector) ? selector->Target() : nullptr;
+  if (!unity::Alive(image))
+    return nullptr;
+  auto* sprite = image->overrideSprite();
+  return unity::Alive(sprite) ? sprite : image->sprite();
+}
 
 struct Service : il2cpp::Object {
   using Class = il2cpp::Class<"Digit.Client.PrimeLib.Runtime", "Digit.PrimeServer.Services", "BuffService">;

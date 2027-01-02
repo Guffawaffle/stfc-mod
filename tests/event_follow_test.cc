@@ -644,11 +644,14 @@ static void CheckTrackerPages()
   static_assert(TrackerPin::DrawerRight(0, 1) - kDrawerInset + FoldTab(kWidth).width < 0);
   constexpr TrackerPin pin{system, -14, -275, 1, HudBounds{-86, 635.6f, true}};
   static_assert(pin.BuffRight() == -424);
+  static_assert(pin.Top(TrackerPin::TopOffset()) == -315);
+  static_assert(pin.Top(TrackerPin::TopOffset(-78)) == pin.Top(pin.bounds->top));
   static_assert(HasCrest(EventTrackerSkin::kMjHat, true) && !HasCrest(EventTrackerSkin::kMjHat, false)
                 && !HasCrest(EventTrackerSkin::kGreen, true));
   static_assert(pin.BuffRight(CrestSize(EventTrackerStyle::kDetailed)) == -524);
   constexpr TrackerPin sliding{system, TrackerPin::DrawerRight(300, 1.5f), -275, 1.5f, {}};
   static_assert(sliding.BuffRight() < sliding.right - (kWidth + kDrawerInset) * sliding.scale);
+  static_assert(sliding.Top(TrackerPin::TopOffset(-10)) == -335);
   static_assert(sliding.BuffRight(CrestSize(EventTrackerStyle::kSlim)) == sliding.BuffRight() - 62 * sliding.scale);
   static_assert(!TrackerPin{}.ForTarget(system, true) && !pin.ForTarget(system, false));
   static_assert(!pin.ForTarget({2, 3440, 1440, 3440, 1440}, true));
