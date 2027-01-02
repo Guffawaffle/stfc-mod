@@ -217,16 +217,19 @@ struct Line {
       auto* transform = rect.Get<unity::RectTransform>();
       if (!unity::Alive(transform))
         return false;
-      transform->Place({.5f, 1}, {.5f, 1}, {.5f, 0}, {108, 28}, {0, y});
-      offset = y;
+      if (PlaceFleetLabel(transform, {.5f, 1}, {.5f, 0}, {108, 28}, {0, y}))
+        offset = y;
     }
     if (now >= next) {
       auto* text = label.Get<unity::TMP_Text>();
       if (!unity::Alive(text))
         return false;
-      caption.Write(*text, system_buffs::AbilitySeconds(left));
-      next = now + NextChange(left);
+      const auto seconds = system_buffs::AbilitySeconds(left);
+      caption.Write(*text, seconds);
+      next = now + NextChange(left, caption.seconds == seconds && offset == y);
     }
+    if (offset != y)
+      next = std::min(next, now + NextChange(left, false));
     return true;
   }
 };
@@ -265,22 +268,22 @@ struct Stack {
         auto prior = std::ranges::find_if(previous, [&](const Line& line) { return matches(row, line); });
         if (prior != previous.end()) {
           lines.push_back(std::move(*prior));
+          lines.back().row = row;
           continue;
         }
         auto& line = lines.emplace_back();
         line.row   = row;
         if (!line.Create(parent, font.Get<il2cpp::Object>())) {
-          for (auto& old : previous)
-            old.Destroy();
-          Clear();
-          return false;
+          line.Destroy();
+          lines.pop_back();
         }
       }
       for (auto& old : previous)
         old.Destroy();
     }
     for (size_t i = 0; i < lines.size(); ++i) {
-      lines[i].row  = rows[i];
+      if (same)
+        lines[i].row = rows[i];
       lines[i].next = 0;
       if (logging)
         lines[i].ReportIcon(owner.slot);
@@ -288,8 +291,8 @@ struct Stack {
     if (logging && (!same || bottom != y))
       spdlog::info("[DockTimers] dock={} rows={} bottom={} rebuilt={}", char('A' + owner.slot), lines.size(), y, !same);
     bottom = y;
-    bound  = true;
-    return true;
+    bound  = !lines.empty();
+    return lines.size() == rows.size();
   }
 };
 
@@ -312,19 +315,20 @@ public:
 
   // Reconcile only on a model or fleet bar change. Each live view must
   // still own exactly the slot, fleet and ship that supplied the deadline.
-  void Sync(const std::vector<Dock>& docks, Options options, int64_t now, auto identify)
+  bool Sync(const std::vector<Dock>& docks, Options options, int64_t now, auto identify)
   {
     if (!options.Visible() || !now) {
       Clear();
-      return;
+      return true;
     }
     epoch  = Clock::now();
     server = now;
     for (auto& stack : stacks)
       stack.bound = false;
-    size_t wanted = 0;
+    bool   complete = true;
+    size_t wanted   = 0;
     for (const auto& dock : docks)
-      wanted += Rows(dock, options, now).size();
+      VisitRows(dock, options, now, [&](Kind, const Entry&) { ++wanted; });
     if (wanted) {
       auto   tiles    = FleetTiles();
       size_t rendered = 0;
@@ -347,8 +351,8 @@ public:
           added.owner = *owner;
           it          = stacks.end() - 1;
         }
-        if (it->Bind(rows, Bottom(tile.selected, options.opc && tile.opc), options.diagnostics))
-          rendered += rows.size();
+        complete &= it->Bind(rows, Bottom(tile.selected, options.opc && tile.opc), options.diagnostics);
+        rendered += it->lines.size();
       }
       if (options.diagnostics && rendered != wanted)
         spdlog::info("[DockTimers] tiles={} expected_rows={} mounted={}", tiles.size(), wanted, rendered);
@@ -359,6 +363,7 @@ public:
       return !s.bound;
     });
     wake = epoch;
+    return complete;
   }
 
   // This path only knows about visible labels and copied deadlines. Expiry

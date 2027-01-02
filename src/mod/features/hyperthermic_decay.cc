@@ -1,6 +1,7 @@
 // Ship effects, ability cooldowns, Hyperthermic Decay and Mantis buffs share a System HUD.
 // Native effect widgets retain their own rings and click details.
 #include "config.h"
+#include "features/dock_timer_state.h"
 #include "features/features.h"
 #include "features/hyperthermic_decay_hud.h"
 #include "features/system_buffs.h"
@@ -349,18 +350,20 @@ struct BuffTracker {
     const auto                  ship = fleet ? selected_ship : std::nullopt;
     decay_binding::CooldownRead read;
     if (cooldowns.Begin(ship, targeting, now)) {
+      const auto shared = dock_timer::SelectedCooldowns(fleet, *ship);
       read = decay_binding::VisitCooldowns(
           actions, fleet, *ship,
-          [&](int64_t id, size_t slot, int64_t ticks, bool infinite) { cooldowns.Add(id, slot, ticks, infinite); });
+          [&](int64_t id, size_t slot, int64_t ticks, bool infinite) { cooldowns.Add(id, slot, ticks, infinite); },
+          [&](int64_t id) { return shared.Remaining(id); });
       if (!read.error.empty())
         cooldowns.entries.clear();
     }
     const auto result = hud.ShowCooldowns(cooldowns, targeting ? nullptr : actions);
     if (logging) {
       std::string state = std::format("selected={} targeting={} scanned={} shown={} native_icons={} timers={} "
-                                      "failed={} blocked={}",
+                                      "failed={} blocked={} reused={}",
                                       ship.has_value(), targeting, read.scanned, result.shown, result.native_icons,
-                                      read.timers, read.failed, read.error.empty() ? "none" : read.error);
+                                      read.timers, read.failed, read.error.empty() ? "none" : read.error, read.reused);
       for (const auto& entry : cooldowns.entries)
         state += std::format(" ability={}", entry.ability);
       if (state != last_cooldowns) {

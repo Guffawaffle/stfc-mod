@@ -191,6 +191,53 @@ void DockTimerObserver()
   Check(NextChange(0) == 0 && NextChange(1) == 1 && NextChange(2*sec+1) == 1 && NextChange(3600*sec) == sec
             && NextChange(3610*sec) == 10*sec && NextChange(90000*sec) == 3600*sec,
         "Cached display wakes at the next seconds, minutes or hours boundary");
+  Check(NextChange(90000 * sec, false) == sec && NextChange(1, false) == 1,
+        "A failed caption retries within one second even when the next text change is an hour away");
+  const Options visible{true, true, false, false};
+  Check(!visible.WithFleetBar(false).Active() && visible.WithFleetBar(true).Visible()
+            && Options{true, true, true, true}.WithFleetBar(false) == Options{false, false, false, true},
+        "Unavailable fleet hooks suppress dock work but visual OPC settings and diagnostics remain independent");
+
+  Retry retry;
+  auto now = Retry::Clock::time_point{};
+  for (int delay : {250, 1000, 4000}) {
+    retry.Finish(now, false);
+    now += std::chrono::milliseconds(delay);
+    Check(!retry.Take(now - std::chrono::milliseconds(1)) && retry.Take(now) && !retry.Take(now),
+          "One retry per failed read at its own deadline");
+  }
+  retry.Finish(now, false);
+  Check(!retry.Take(now + std::chrono::hours(1)), "Persistent failures stop without polling");
+  retry.Finish(now, true);
+  retry.Finish(now, false);
+  retry.Finish(now, true);
+  Check(!retry.Take(now + std::chrono::seconds(1)), "A successful notification cancels pending recovery");
+
+  a.mapped = true;
+  a.cooldowns.Publish({{2, 450, 77}}, true);
+  const auto shared = Snapshot(a, a.owner, 100);
+  Check(shared.Remaining(77) == 350 && !shared.Remaining(2) && !Snapshot(a, a.owner, 450).Remaining(77)
+            && !Snapshot(a, {0, 102, 201}, 100).Remaining(77)
+            && !Snapshot(a, {0, 101, 202}, 100).Remaining(77),
+        "Shared cooldown uses the actual ability, exact owner and an unelapsed deadline");
+  a.cooldowns.Publish({}, false);
+  const auto recover = Reads({Recover}, a, false);
+  Check(!Snapshot(a, a.owner, 100).Remaining(77) && recover.cooldowns && !recover.automatic && !recover.effects,
+        "An invalid cooldown cannot feed the selected HUD and retries without other sources");
+  a.cooldowns.Publish({}, true);
+  Check(!Reads({Recover}, a, false).cooldowns, "Confirmed empty cooldowns stay idle");
+
+  Entries automatic;
+  Check(std::string_view(Compare({{{11, 500, 0, 45}}, true}, {{{11, 500}}, true}, 100)) == "match",
+        "Dock-only icon metadata does not cause a false deadline mismatch");
+  AddAutomatic(automatic, {11, 500, 0, 1}, false, 100);
+  AddAutomatic(automatic, {11, 700, 0, 2}, false, 100);
+  AddAutomatic(automatic, {22, 500, 0, 3}, true, 100);
+  AddAutomatic(automatic, {22, 600, 0, 4}, true, 100);
+  Check(automatic == Entries{{11, 500, 0, 1}, {22, 600, 0, 4}},
+        "Art and deadline come from the same applicable record, last for Mantis and first for ordinary buffs");
+  AddAutomatic(automatic, {22, 80}, true, 100);
+  Check(automatic.size() == 1 && automatic.front().type == 11, "Expired Actian duplicate clears only its own row");
   Check(!a.Bind({0, 101, 201}) && a.Bind({0, 101, 222}) && !a.selectedBefore && a.abilities.empty() &&
             !a.effects.valid && a.effects.entries.empty() && Reads({}, a, true).cooldowns,
         "A new ship at the same dock cannot inherit timers or selection history");

@@ -229,16 +229,7 @@ bool OpcLabelMatches(unity::Transform* parent, std::string_view name, const std:
   const auto observed = root.Get<unity::TextMeshProUGUI>()->TryCall<"get_text", Il2CppString*>();
   return observed && il2cpp::Equals(observed.value, text);
 }
-bool OpcPlace(unity::RectTransform* rect, unity::Vector2 anchor, unity::Vector2 pivot, unity::Vector2 size,
-              unity::Vector2 position)
-{
-  return rect->TryCall<"set_anchorMin", void(unity::Vector2)>(anchor)
-         && rect->TryCall<"set_anchorMax", void(unity::Vector2)>(anchor)
-         && rect->TryCall<"set_pivot", void(unity::Vector2)>(pivot)
-         && rect->TryCall<"set_sizeDelta", void(unity::Vector2)>(size)
-         && rect->TryCall<"set_anchoredPosition", void(unity::Vector2)>(position)
-         && rect->TryCall<"SetAsLastSibling", void>();
-}
+using dock_timer::PlaceFleetLabel;
 
 bool OpcRenderEta(unity::Transform* body, bool selected, const fleet_opc::Status& status)
 {
@@ -269,8 +260,8 @@ bool OpcRenderEta(unity::Transform* body, bool selected, const fleet_opc::Status
   const auto color   = status.safe_on_node ? unity::Color{0.45f, 0.86f, 1, 1} : unity::Color{1, 0.69f, 0.13f, 1};
   // Lay out both siblings when either object is replaced so the label stays on top of its backing.
   if ((move
-       && (!OpcPlace(backing_transform, {0.5f, 1}, {0.5f, 0}, {108, 30}, {0, selected ? 25.0f : 15.0f})
-           || !OpcPlace(label_transform, {0.5f, 1}, {0.5f, 0}, {148, 36}, {0, selected ? 24.0f : 14.0f})))
+       && (!PlaceFleetLabel(backing_transform, {0.5f, 1}, {0.5f, 0}, {108, 30}, {0, selected ? 25.0f : 15.0f})
+           || !PlaceFleetLabel(label_transform, {0.5f, 1}, {0.5f, 0}, {148, 36}, {0, selected ? 24.0f : 14.0f})))
       || (recolor && !label->TryCall<"set_color", void(unity::Color)>(color))
       || !OpcText(label, "<b>" + display + "</b>")) {
     appearances.erase(body);
@@ -310,7 +301,7 @@ bool OpcRenderCard(unity::Transform* timer, const std::string& display)
   const auto previous    = appearances.find(timer);
   const bool same_object = previous != appearances.end() && previous->second.Matches(rect);
   if ((!same_object
-       && (!OpcPlace(rect, {0.5f, 0.5f}, {0.5f, 0.5f}, {190, 26}, {7.6f, -39})
+       && (!PlaceFleetLabel(rect, {0.5f, 0.5f}, {0.5f, 0.5f}, {190, 26}, {7.6f, -39})
            || !label->TryCall<"set_color", void(unity::Color)>(unity::Color{0.82f, 0.91f, 0.96f, 1})))
       || !OpcText(label, display)) {
     appearances.erase(timer);

@@ -21,4 +21,15 @@ inline bool TakeViewsChanged()
 { return views_dirty.load(std::memory_order_acquire) && views_dirty.exchange(false); }
 
 std::vector<Tile> FleetTiles();
+
+inline bool PlaceFleetLabel(unity::RectTransform* rect, unity::Vector2 anchor, unity::Vector2 pivot,
+                            unity::Vector2 size, unity::Vector2 position)
+{
+  return rect->TryCall<"set_anchorMin", void(unity::Vector2)>(anchor)
+         && rect->TryCall<"set_anchorMax", void(unity::Vector2)>(anchor)
+         && rect->TryCall<"set_pivot", void(unity::Vector2)>(pivot)
+         && rect->TryCall<"set_sizeDelta", void(unity::Vector2)>(size)
+         && rect->TryCall<"set_anchoredPosition", void(unity::Vector2)>(position)
+         && rect->TryCall<"SetAsLastSibling", void>();
+}
 } // namespace dock_timer

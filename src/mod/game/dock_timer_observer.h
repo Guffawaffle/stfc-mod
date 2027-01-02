@@ -37,7 +37,7 @@ template <typename T> bool VisitList(il2cpp::Object* list, auto visit)
     return false;
   for (int32_t i = 0; i < count.value; ++i) {
     const auto item = data->template TryCall<"get_Item", T*>(i);
-    if (!item || !item.value || !visit(item.value))
+    if (!item || (item.value && !visit(item.value)))
       return false;
   }
   return true;
@@ -101,7 +101,7 @@ inline bool VisitCooldowns(ActivatedAbilityManager* manager, int64_t ship, const
       const auto type = manager->TryCall<"GetActivatedAbilityType", int32_t(int64_t)>(id);
       if (!type)
         return false;
-      visit(type.value, due);
+      visit(type.value, due, id);
       return true;
     };
     if (panel) {
@@ -129,7 +129,7 @@ inline bool VisitEffects(ActivatedAbilityManager* manager, FleetPlayerData* flee
     if (!type || type.value == StatusEffectType::MirrorUniverseTimer)
       return type.succeeded;
     const auto timer = effect->TryCall<"get_Timer", Ref*()>();
-    return timer && timer.value && VisitTimer(timer.value, now, [&](int64_t due) {
+    return timer && VisitTimer(timer.value, now, [&](int64_t due) {
              visit(static_cast<int32_t>(type.value), due);
              return true;
            });

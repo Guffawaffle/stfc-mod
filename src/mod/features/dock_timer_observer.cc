@@ -41,7 +41,7 @@ std::string Describe(const Sample& sample, int64_t now)
 
 auto Collect(Entries& entries)
 {
-  return [&](int64_t type, int64_t due) { Add(entries, type, due); };
+  return [&](int64_t type, int64_t due, int64_t ability = 0) { Add(entries, type, due, ability); };
 }
 
 std::optional<Identity> Owner(FleetPlayerData* fleet)
@@ -56,56 +56,94 @@ std::optional<Identity> Owner(FleetPlayerData* fleet)
   return Identity{slot.value, id.value, *ship};
 }
 
-// Keep only scalar IDs and deadlines. The broad list is read once on a global
-// buff change. Other events can re-test the short list against a new ship.
-bool IndexBuffs(native::Manager* manager, int64_t now, Entries& result, Counts& counts)
+// Preserve the exact record behind each eligible deadline. A direct lookup by
+// ID can return an expired duplicate. Weak candidates survive between batches,
+// strong handles live only while the same records are tested across fleets.
+struct BuffCandidate {
+  Entry            timer;
+  il2cpp::GcHandle record;
+};
+using BuffsForBatch = std::vector<BuffCandidate>;
+
+struct BuffIndex {
+  struct Match {
+    int64_t          id;
+    il2cpp::GcHandle record;
+  };
+  bool               valid{};
+  std::vector<Match> matches;
+
+  bool Rebuild(native::Manager* manager, Counts& counts)
+  {
+    matches.clear();
+    if (!manager)
+      return false;
+    ++counts.scans;
+    const auto buffs = manager->TryActiveBuffs();
+    if (!buffs)
+      return false;
+    auto       version = native::BuffListRevision(buffs.value);
+    const bool ok      = game::VisitList<native::BuffData>(buffs.value, [&](native::BuffData* buff) {
+      ++counts.buffs;
+      const auto expiry = buff->TryExpiryTicks();
+      if (!expiry || !expiry.value)
+        return expiry.succeeded;
+      const auto id = buff->TryId();
+      if (!id || hyperthermic_decay::FindBuff(id.value))
+        return id.succeeded;
+      if (!system_buffs::MantisSlot(id.value)) {
+        const auto automatic = manager->TryCall<"IsAutoBuff", bool>(buff);
+        if (!automatic || !automatic.value)
+          return automatic.succeeded;
+      }
+      matches.push_back({id.value, il2cpp::GcHandle::Weak(buff)});
+      return bool(matches.back().record);
+    });
+    return ok && (!version || native::BuffListRevision(buffs.value) == version);
+  }
+
+  bool Pin(int64_t now, BuffsForBatch& records) const
+  {
+    for (const auto& match : matches) {
+      auto  root = il2cpp::GcHandle::Strong(match.record.Get());
+      auto* buff = root.Get<native::BuffData>();
+      if (!buff)
+        return false;
+      const auto id     = buff->TryId();
+      const auto expiry = buff->TryExpiryTicks();
+      if (!id || id.value != match.id || !expiry || !expiry.value)
+        return false;
+      const auto expired = buff->TryHasExpired();
+      if (!expired)
+        return false;
+      const auto due = expired.value ? 0 : *expiry.value;
+      if (due <= now && !system_buffs::MantisSlot(id.value))
+        continue;
+      const auto art = buff->TryCall<"get_ArtId", int64_t()>();
+      records.push_back({{id.value, due, 0, art ? art.value : 0}, std::move(root)});
+    }
+    return true;
+  }
+};
+
+bool FilterBuffs(native::Manager* manager, FleetPlayerData* fleet, const BuffsForBatch& records, int64_t now,
+                 Entries& result)
 {
   if (!manager)
     return false;
-  ++counts.scans;
-  const auto buffs = manager->TryActiveBuffs();
-  return buffs && game::VisitList<native::BuffData>(buffs.value, [&](native::BuffData* buff) {
-           ++counts.buffs;
-           return game::VisitTimedBuff(buff, now, [&](int64_t id, int64_t due) {
-             if (hyperthermic_decay::FindBuff(id))
-               return true; // Beam Amplifiers belong to the player.
-             if (system_buffs::MantisSlot(id)) {
-               Add(result, id, due);
-               return true;
-             }
-             const auto automatic = manager->TryCall<"IsAutoBuff", bool>(buff);
-             if (automatic && automatic.value)
-               Add(result, id, due);
-             return automatic.succeeded;
-           });
-         });
-}
-
-bool FilterBuffs(native::Manager* manager, FleetPlayerData* fleet, const Sample& index, int64_t now, Entries& result)
-{
-  if (!manager || !index.valid)
-    return false;
-  for (auto entry : index.entries) {
-    if (entry.due <= now || (system_buffs::MantisSlot(entry.type) && fleet->HullId() != system_buffs::kMantisHull))
+  for (const auto& candidate : records) {
+    const auto& entry  = candidate.timer;
+    const bool  mantis = system_buffs::MantisSlot(entry.type).has_value();
+    if (mantis && fleet->HullId() != system_buffs::kMantisHull)
       continue;
-    const auto data = manager->TryUserBuff(entry.type);
-    auto       root = il2cpp::GcHandle::Strong(data ? data.value : nullptr);
-    auto*      buff = root.Get<native::BuffData>();
-    if (!buff)
-      return false;
-    auto* source = buff->As<IBuffData>();
-    auto* target = fleet->As<IBuffComparer>();
-    if (!source || !target)
-      return false;
-    const auto applies = manager->TryCall<"AreAllBuffConditionsMet", bool>(source, target);
+    const auto applies = manager->TryAppliesTo(candidate.record.Get<native::BuffData>(), fleet);
     if (!applies)
       return false;
     if (applies.value)
-      Add(result, entry.type, entry.due);
+      AddAutomatic(result, entry, mantis, now);
   }
   return true;
 }
-
 Sample NativeBuffs(native::Manager* manager, FleetPlayerData* fleet, int64_t now)
 {
   Sample result;
@@ -141,16 +179,32 @@ std::string_view CheckDisplayed(ShipActionPanelLocalViewController* panel, Fleet
 }
 
 struct Observer {
-  Options             options;
-  Hud                 hud;
-  bool                resync{};
-  int64_t             sampledAt{};
-  std::vector<Dock>   docks;
-  Sample              candidates;
-  Counts              counts;
-  uint32_t            observed{};
-  std::optional<Dock> prior;
-  bool                verified{};
+  Options                  options;
+  Hud                      hud;
+  bool                     resync{};
+  Retry                    reads, mounts;
+  Retry::Clock::time_point sampleTime{};
+  int64_t                  sampledAt{};
+  std::vector<Dock>        docks;
+  BuffIndex                candidates;
+  Counts                   counts;
+  uint32_t                 observed{};
+  std::optional<Dock>      prior;
+  bool                     verified{};
+
+  int64_t Now() const
+  {
+    using Ticks = std::chrono::duration<int64_t, std::ratio<1, 10'000'000>>;
+    return sampledAt + std::chrono::duration_cast<Ticks>(Retry::Clock::now() - sampleTime).count();
+  }
+
+  bool Complete() const
+  {
+    return std::ranges::all_of(docks, [&](const Dock& dock) {
+      return (!(options.buffs || options.diagnostics) || (dock.effects.valid && dock.automatic.valid))
+             && (!(options.cooldowns || options.diagnostics) || dock.cooldowns.valid);
+    });
+  }
 
   bool RefreshRoster(FleetsManager* fleets)
   {
@@ -230,6 +284,7 @@ struct Observer {
       return clock ? "manager" : "clock";
     const auto now         = clock.value;
     sampledAt              = now;
+    sampleTime             = Retry::Clock::now();
     const auto current     = need_buffs ? native::TryCurrentManager() : il2cpp::CallResult<native::Manager*>{};
     auto*      buffs       = current && unity::Alive(current.value) ? current.value : nullptr;
     auto*      selected    = logging ? fleets->GetSelectedFleetData() : nullptr;
@@ -248,14 +303,17 @@ struct Observer {
     if (prior && !verified && (batch.signals & (Selection | Panel)))
       ComparePanel(abilities, buffs, selected, now);
 
-    const bool global = batch.signals & Buffs;
-    if (need_buffs && (global || (batch.signals & Start) || (!candidates.valid && buffs))) {
-      Entries    next;
-      const bool complete = IndexBuffs(buffs, now, next, counts);
-      if (candidates.Publish(std::move(next), complete)) {
+    BuffsForBatch records;
+    const bool    index = need_buffs && std::ranges::any_of(docks, [&](const Dock& dock) {
+                         return Reads(batch, dock, !dock.sampled).automatic;
+                          });
+    if (index) {
+      if ((batch.signals & (Buffs | Start)) || !candidates.valid || !candidates.Pin(now, records)) {
+        records.clear();
+        candidates.valid = candidates.Rebuild(buffs, counts) && candidates.Pin(now, records);
         batch.signals |= Buffs;
         if (logging)
-          spdlog::info("[DockTimer] timed_auto_index={}", Describe(candidates, now));
+          spdlog::info("[DockTimer] timed_auto_index={} valid={}", records.size(), candidates.valid);
       }
     }
     for (auto& dock : docks) {
@@ -264,7 +322,9 @@ struct Observer {
       work.cooldowns &= need_cooldowns;
       work.effects &= need_buffs;
       work.automatic &= need_buffs;
-      const bool map = need_cooldowns && (!dock.mapped || (batch.signals & (Roster | Start)));
+      const bool map =
+          need_cooldowns
+          && ((work.cooldowns && !dock.mapped) || (batch.signals & (Roster | Start | Skills | Activation)));
       if (!work.cooldowns && !work.effects && !work.automatic && !map)
         continue;
       auto* fleet = fleets->GetFleetPlayerData(dock.owner.slot);
@@ -297,7 +357,7 @@ struct Observer {
       }
       if (work.automatic) {
         Entries    next;
-        const bool read = FilterBuffs(buffs, fleet, candidates, now, next);
+        const bool read = candidates.valid && FilterBuffs(buffs, fleet, records, now, next);
         changed |= dock.automatic.Publish(std::move(next), read);
       }
       dock.sampled = true;
@@ -321,14 +381,20 @@ struct Observer {
     const auto start  = std::chrono::steady_clock::now();
     const auto before = counts;
     ++counts.batches;
-    const auto unavailable = Read(batch);
+    // Moving a stack for OPC or selecting a different ship can use the
+    // existing deadlines. Diagnostics alone need the panel comparison.
+    const auto layout      = Views | (options.diagnostics ? 0u : Selection);
+    const bool update      = !sampledAt || (batch.signals & ~layout);
+    const auto unavailable = update ? Read(batch) : std::string_view{};
     resync                 = !unavailable.empty();
+    if (update)
+      reads.Finish(start, !resync && Complete());
     if (resync) {
       hud.Clear();
       prior.reset();
     } else if (options.Visible()
                && (counts.changed != before.changed || (batch.signals & (Views | Roster | Start | Selection)))) {
-      hud.Sync(docks, options, sampledAt, Owner);
+      mounts.Finish(start, hud.Sync(docks, options, Now(), Owner));
     }
     if (!options.diagnostics)
       return;
@@ -352,28 +418,36 @@ struct Observer {
   }
 };
 
-Observer observer;
+// Explicit cleanup on disable and session reload. Never free managed handles
+// in CRT static destruction after the game runtime has gone away.
+Observer* active = nullptr;
 
 void Reset()
 {
   enabled.store(false);
   pending.Take();
-  observer = {};
+  if (active)
+    *active = {};
 }
 
 void Frame()
 {
-  const auto&   config = Config::Get();
-  const auto&   ui     = config.ui;
-  const Options options{ui.ship_dock_buffs, ui.ship_dock_cooldowns, ui.fleet_hud_opc_eta,
-                        config.diagnostics.dock_timers && spdlog::should_log(spdlog::level::info)};
+  const auto&       config    = Config::Get();
+  const auto&       ui        = config.ui;
+  static const bool fleet_bar = FeatureInstalled("OpcIndicators", false);
+  const Options     requested{ui.ship_dock_buffs, ui.ship_dock_cooldowns, ui.fleet_hud_opc_eta,
+                              config.diagnostics.dock_timers && spdlog::should_log(spdlog::level::info)};
+  const auto        options = requested.WithFleetBar(fleet_bar);
   if (!options.Active()) {
     if (enabled.load()) {
-      observer.hud.Clear();
+      active->hud.Clear();
       Reset();
     }
     return;
   }
+  if (!active)
+    active = new Observer;
+  auto& observer = *active;
   if (observer.options != options) {
     if (!options.Visible())
       observer.hud.Clear();
@@ -387,8 +461,11 @@ void Frame()
                      ? Start
                      : Views);
   }
-  auto batch = pending.Take();
-  if (options.Visible() && TakeViewsChanged())
+  auto       batch = pending.Take();
+  const auto now   = Retry::Clock::now();
+  if (observer.reads.Take(now))
+    batch.signals |= Recover;
+  if (options.Visible() && (TakeViewsChanged() || observer.mounts.Take(now)))
     batch.signals |= Views;
   if (!options.diagnostics)
     batch.signals &= ~Panel;
@@ -514,6 +591,26 @@ bool Install()
   return hooks.Commit();
 }
 } // namespace dock_timer_observer
+
+dock_timer::ActiveCooldowns dock_timer::SelectedCooldowns(FleetPlayerData* fleet, int64_t ship)
+{
+  using namespace dock_timer_observer;
+  // The selected HUD may run before this frame's service notifications
+  // drain. In that case leave the panel on its own freshly queried data.
+  if (!active || !active->options.cooldowns || active->resync || !active->sampledAt || !fleet
+      || !Config::Get().ui.ship_dock_cooldowns || pending.Has(Start | Roster | Activation | Skills | CooldownEnd))
+    return {};
+  const auto dock = std::ranges::find_if(active->docks, [&](const Dock& d) { return d.owner.ship == ship; });
+  const auto now  = active->Now();
+  if (dock == active->docks.end() || !dock->cooldowns.valid
+      || std::ranges::none_of(dock->cooldowns.entries, [=](const Entry& e) { return e.due > now; }))
+    return {};
+  const auto slot = fleet->TryCall<"get_Index", int32_t()>();
+  const auto id   = fleet->TryId();
+  if (!slot || !id)
+    return {};
+  return Snapshot(*dock, {slot.value, id.value, ship}, now);
+}
 
 const Feature kDockTimers{"DockTimers",
                           &Config::Patches::docktimerhooks,

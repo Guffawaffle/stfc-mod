@@ -41,16 +41,9 @@ inline std::string EffectIcon(native::AbilityTimers* timers, int64_t type)
   return IconKey(Pattern(widget->Field<"_iconSelector", ImageSelector*>()), type);
 }
 
-inline std::string AutomaticIcon(int64_t id)
+inline std::string AutomaticIcon(int64_t art)
 {
-  const auto manager = native::TryCurrentManager();
-  if (!manager || !unity::Alive(manager.value))
-    return {};
-  const auto found = manager.value->TryUserBuff(id);
-  if (!found || !found.value)
-    return {};
-  const auto art = found.value->TryCall<"get_ArtId", int64_t()>();
-  if (!art || art.value <= 0)
+  if (art <= 0)
     return {};
   static const bool available = native::AutoBuffWidget::Class::HasField<"_iconImage", ImageSelector*>();
   const auto        source    = native::TryAutoBuffTemplate();
@@ -59,7 +52,7 @@ inline std::string AutomaticIcon(int64_t id)
   auto* widget = source.value.object->GetComponent<native::AutoBuffWidget>();
   if (!unity::Alive(widget))
     return {};
-  return IconKey(Pattern(widget->Field<"_iconImage", ImageSelector*>()), art.value);
+  return IconKey(Pattern(widget->Field<"_iconImage", ImageSelector*>()), art);
 }
 
 // Same authored button context as ActiveAbilityWidget. Status effects and
@@ -86,7 +79,7 @@ inline std::string ButtonIcon(native::AbilitySettings* settings, const Row& row)
 inline Request Resolve(const Row& row)
 {
   if (row.kind == Kind::Automatic)
-    return {"buff", AutomaticIcon(row.timer.type)};
+    return {"buff", AutomaticIcon(row.timer.art)};
 
   // The manager is available even when another ship owns the action panel.
   auto*             manager = ActivatedAbilityManager::Existing();
